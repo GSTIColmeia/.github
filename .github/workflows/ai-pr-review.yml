@@ -17,7 +17,7 @@ on:
 
 jobs:
   review:
-    runs-on: [self-hosted, ai-review]
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
