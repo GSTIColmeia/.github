@@ -5,6 +5,25 @@ set -euo pipefail
 
 MODE="${1:-db}"
 shift || true
+
+if [ "$MODE" = "clone" ]; then
+  TARGET_DB="${1:?Uso: db-cache.sh clone <nome_db>}"
+  PROJ_ID=$(sed -n 's/^project_id *= *"\([^"]*\)".*/\1/p' supabase/config.toml | head -n 1 | tr -d '\r')
+  PG_CONTAINER="supabase_db_${PROJ_ID}"
+  docker exec "$PG_CONTAINER" psql -U supabase_admin -d template1 -v ON_ERROR_STOP=1 \
+    -c "DROP DATABASE IF EXISTS ${TARGET_DB} WITH (FORCE)" \
+    -c "CREATE DATABASE ${TARGET_DB} TEMPLATE db_template" \
+    -c "INSERT INTO pg_db_role_setting (setdatabase, setrole, setconfig) SELECT (SELECT oid FROM pg_database WHERE datname='${TARGET_DB}'), s.setrole, s.setconfig FROM pg_db_role_setting s JOIN pg_database d ON d.oid = s.setdatabase WHERE d.datname = 'postgres'" >/dev/null
+  exit 0
+fi
+
+if [ "$MODE" = "drop-clone" ]; then
+  TARGET_DB="${1:?Uso: db-cache.sh drop-clone <nome_db>}"
+  PROJ_ID=$(sed -n 's/^project_id *= *"\([^"]*\)".*/\1/p' supabase/config.toml | head -n 1 | tr -d '\r')
+  PG_CONTAINER="supabase_db_${PROJ_ID}"
+  docker exec "$PG_CONTAINER" psql -U supabase_admin -d template1 -c "DROP DATABASE IF EXISTS ${TARGET_DB} WITH (FORCE)" >/dev/null 2>&1 || true
+  exit 0
+fi
 CREATE_TEMPLATE="false"
 for arg in "$@"; do
   case "$arg" in
