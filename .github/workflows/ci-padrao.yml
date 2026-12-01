@@ -1,0 +1,211 @@
+name: CI Padrao (Reusable - Colmeia)
+
+on:
+  workflow_call:
+    inputs:
+      enable_lint:
+        required: false
+        type: boolean
+        default: true
+      enable_build:
+        required: false
+        type: boolean
+        default: true
+      enable_vitest:
+        required: false
+        type: boolean
+        default: true
+      vitest_selective_pr:
+        required: false
+        type: boolean
+        default: true
+      enable_deno_functions:
+        required: false
+        type: boolean
+        default: false
+      enable_supabase_db:
+        required: false
+        type: boolean
+        default: false
+      db_test_command:
+        required: false
+        type: string
+        default: "supabase test db supabase/tests/database --local"
+      enable_playwright:
+        required: false
+        type: boolean
+        default: false
+      e2e_setup_command:
+        required: false
+        type: string
+        default: ""
+      e2e_command:
+        required: false
+        type: string
+        default: "bun run test:e2e"
+
+jobs:
+  scope:
+    name: "Classificar mudancas"
+    runs-on: [self-hosted, ci]
+    outputs:
+      docs_only: ${{ steps.scope.outputs.docs_only }}
+      run_db: ${{ steps.scope.outputs.run_db }}
+      run_e2e: ${{ steps.scope.outputs.run_e2e }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Classificar escopo do diff
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          CHANGED="$RUNNER_TEMP/changed-files.txt"
+          if [ "$EVENT" = "pull_request" ] && [ -n "$BASE_SHA" ]; then
+            git diff --name-only "$BASE_SHA"...HEAD > "$CHANGED"
+          else
+            : > "$CHANGED"
+          fi
+          DOCS_RE='^(docs/|\.github/ISSUE_TEMPLATE/|(README|CHANGELOG|CONTRIBUTING|LICENSE)[^/]*$)|\.(md|mdx|gitattributes)$'
+          if [ "$EVENT" = "pull_request" ] && [ -s "$CHANGED" ] && ! grep -Evq "$DOCS_RE" "$CHANGED"; then
+            echo "docs_only=true" >> "$GITHUB_OUTPUT"
+            echo "run_db=false" >> "$GITHUB_OUTPUT"
+            echo "run_e2e=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "docs_only=false" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT" != "pull_request" ]; then
+            echo "run_db=true" >> "$GITHUB_OUTPUT"
+            echo "run_e2e=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if grep -Eq '^(supabase/|scripts/check-|\.github/workflows/)' "$CHANGED"; then
+            echo "run_db=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run_db=false" >> "$GITHUB_OUTPUT"
+          fi
+          if grep -Eq '^(src/|supabase/|e2e/|tests/|playwright\.config|package\.json|bun\.lock|\.github/workflows/)' "$CHANGED"; then
+            echo "run_e2e=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run_e2e=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  verify:
+    name: "Tipos, Lint, Vitest e Build"
+    needs: scope
+    if: needs.scope.outputs.docs_only != 'true'
+    runs-on: [self-hosted, ci]
+    env:
+      LOVABLE_API_KEY: ci-mock-only
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Instalar dependencias (cache local Bun)
+        run: bun install --frozen-lockfile --prefer-offline
+      - name: Typecheck incremental (tsc)
+        run: |
+          SLUG=$(basename "$GITHUB_REPOSITORY" | tr -cd 'a-zA-Z0-9_-')
+          mkdir -p "$HOME/.cache/tsc"
+          bunx tsc --noEmit --incremental --tsBuildInfoFile "$HOME/.cache/tsc/${RUNNER_NAME}-${SLUG}.tsbuildinfo"
+      - name: Lint
+        if: inputs.enable_lint
+        run: bun run lint
+      - name: Vitest (seletivo em PR, completo na main)
+        if: inputs.enable_vitest
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          SELECTIVE: ${{ inputs.vitest_selective_pr }}
+        run: |
+          if [ "$EVENT" = "pull_request" ] && [ "$SELECTIVE" = "true" ] && [ -n "$BASE_SHA" ]; then
+            CHANGED="$RUNNER_TEMP/changed-vitest.txt"
+            git diff --name-only "$BASE_SHA"...HEAD > "$CHANGED"
+            if grep -Eq '^(supabase/migrations/|src/test/|vitest\.config|package\.json|bun\.lock|tsconfig|\.github/workflows/)' "$CHANGED"; then
+              bun run test
+              exit 0
+            fi
+            mapfile -t FILES < <(grep -E '^src/.*\.(ts|tsx)$' "$CHANGED" | grep -v '^-' || true)
+            if [ "${#FILES[@]}" -eq 0 ]; then
+              echo "Nenhum arquivo .ts/.tsx alterado em src/."
+              exit 0
+            fi
+            bunx vitest related --run --passWithNoTests "${FILES[@]}"
+          else
+            bun run test
+          fi
+      - name: Build
+        if: inputs.enable_build
+        run: bun run build
+
+  deno-functions:
+    name: "Edge Functions (Deno check)"
+    needs: scope
+    if: inputs.enable_deno_functions && needs.scope.outputs.docs_only != 'true'
+    runs-on: [self-hosted, ci]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checar tipos das Edge Functions
+        run: |
+          shopt -s nullglob
+          FILES=(supabase/functions/*/index.ts)
+          if [ "${#FILES[@]}" -gt 0 ]; then
+            deno check --no-config --node-modules-dir=none "${FILES[@]}"
+          fi
+
+  supabase-db:
+    name: "Banco Supabase (Cache + Testes SQL)"
+    needs: scope
+    if: inputs.enable_supabase_db && needs.scope.outputs.run_db == 'true'
+    runs-on: [self-hosted, ci]
+    concurrency:
+      group: supabase-${{ github.repository }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - name: Subir Postgres com cache de migrations e db_template
+        uses: GSTIColmeia/.github/actions/supabase-db-cache@main
+        with:
+          mode: db
+          with_template: "true"
+      - name: Executar testes de banco
+        run: ${{ inputs.db_test_command }}
+      - name: Parar Supabase local
+        if: always()
+        run: supabase stop --no-backup
+
+  playwright:
+    name: "Playwright (E2E)"
+    needs: scope
+    if: inputs.enable_playwright && needs.scope.outputs.run_e2e == 'true'
+    runs-on: [self-hosted, ci]
+    concurrency:
+      group: supabase-${{ github.repository }}
+      cancel-in-progress: false
+    env:
+      LOVABLE_API_KEY: ci-mock-only
+    steps:
+      - uses: actions/checkout@v4
+      - name: Instalar dependencias (cache local Bun)
+        run: bun install --frozen-lockfile --prefer-offline
+      - name: Subir stack Supabase enxuta com cache de migrations
+        if: hashFiles('supabase/config.toml') != ''
+        uses: GSTIColmeia/.github/actions/supabase-db-cache@main
+        with:
+          mode: stack
+      - name: Preparar variaveis de ambiente E2E
+        if: inputs.e2e_setup_command != ''
+        run: ${{ inputs.e2e_setup_command }}
+      - name: Executar Playwright
+        run: ${{ inputs.e2e_command }}
+      - name: Upload de trace em caso de falha
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-trace
+          path: test-results/
+      - name: Parar Supabase local
+        if: always() && hashFiles('supabase/config.toml') != ''
+        run: supabase stop --no-backup
