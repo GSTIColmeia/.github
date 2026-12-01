@@ -1,0 +1,32 @@
+name: "Colmeia Supabase DB Cache"
+description: "Sobe Supabase local restaurando volume Postgres por hash SHA-256 das migrations e opcionalmente cria db_template."
+inputs:
+  mode:
+    description: "'db' (apenas Postgres via supabase db start) ou 'stack' (supabase start enxuto)"
+    required: false
+    default: "db"
+  with_template:
+    description: "Se 'true', cria o banco db_template (TEMPLATE postgres) para clonagem paralela em 0.1s"
+    required: false
+    default: "false"
+  start_flags:
+    description: "Flags extras para supabase start quando mode=stack"
+    required: false
+    default: "-x studio,mailpit,logflare,vector,imgproxy,supavisor"
+runs:
+  using: "composite"
+  steps:
+    - name: Iniciar Supabase com cache de migrations
+      shell: bash
+      env:
+        SUPABASE_START_FLAGS: ${{ inputs.start_flags }}
+      run: |
+        SCRIPT="/usr/local/bin/colmeia-db-cache"
+        if [ ! -x "$SCRIPT" ]; then
+          SCRIPT="${{ github.action_path }}/../../scripts/db-cache.sh"
+        fi
+        ARGS=("${{ inputs.mode }}")
+        if [ "${{ inputs.with_template }}" = "true" ]; then
+          ARGS+=("--with-template")
+        fi
+        bash "$SCRIPT" "${ARGS[@]}"
