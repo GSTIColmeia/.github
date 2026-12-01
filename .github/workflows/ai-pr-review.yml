@@ -33,20 +33,13 @@ jobs:
       - name: Selecionar modelo
         id: model
         env:
-          LABELS: ${{ toJson(github.event.pull_request.labels.*.name) }}
           DEFAULT_MODEL: ${{ inputs.default_model }}
         run: |
-          if jq -e 'index("review:deep") != null' <<< "$LABELS" >/dev/null; then
-            echo "id=ag/gemini-4-neon-high" >> "$GITHUB_OUTPUT"
-          elif jq -e 'index("review:fast") != null' <<< "$LABELS" >/dev/null; then
-            echo "id=ocg/glm-5.3-flash" >> "$GITHUB_OUTPUT"
-          else
-            if [[ ! "$DEFAULT_MODEL" =~ ^[[:alnum:]_./:-]+$ ]]; then
-              echo "Identificador de modelo inválido" >&2
-              exit 1
-            fi
-            printf 'id=%s\n' "$DEFAULT_MODEL" >> "$GITHUB_OUTPUT"
+          if [[ ! "$DEFAULT_MODEL" =~ ^[[:alnum:]_./:-]+$ ]]; then
+            echo "Identificador de modelo inválido" >&2
+            exit 1
           fi
+          printf 'id=%s\n' "$DEFAULT_MODEL" >> "$GITHUB_OUTPUT"
 
       - name: Revisar diff com IA via 9router
         env:
@@ -68,7 +61,7 @@ jobs:
           fi
 
           python3 - << 'PY'
-          import hashlib, json, os, urllib.request
+          import hashlib, json, os, time, urllib.error, urllib.request
           from pathlib import Path
 
           review_dir = Path(os.environ["REVIEW_DIR"])
@@ -149,8 +142,17 @@ jobs:
                   "User-Agent": "OpenAI/Python"
               }
           )
-          with urllib.request.urlopen(req, timeout=180) as r:
-              res = json.loads(r.read().decode())
+          for attempt in range(3):
+              try:
+                  with urllib.request.urlopen(req, timeout=180) as r:
+                      res = json.loads(r.read().decode())
+                  break
+              except urllib.error.HTTPError as error:
+                  if error.code not in (429, 502, 503, 504) or attempt == 2:
+                      raise
+                  delay = 2 ** (attempt + 1)
+                  print(f"9Router retornou HTTP {error.code}; nova tentativa em {delay}s.")
+                  time.sleep(delay)
           body = f"### Revisão de Código (`{model_id}`)\n\n" + res["choices"][0]["message"]["content"]
           if truncated:
               body += "\n\nA revisão recebeu somente os primeiros 60.000 caracteres do diff."
