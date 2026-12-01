@@ -98,7 +98,7 @@ jobs:
               with urllib.request.urlopen(request, timeout=30) as response:
                   return json.load(response)
 
-          digest.update(b"\0" + model_id.encode("utf-8") + b"\0review-v1")
+          digest.update(b"\0" + model_id.encode("utf-8") + b"\0review-v2")
           marker_hash = digest.hexdigest()
           marker = f"<!-- colmeia-ai-review:{marker_hash} -->"
           previous = None
@@ -122,6 +122,8 @@ jobs:
 
           payload = {
               "model": model_id,
+              "max_tokens": 2048,
+              "stream": False,
               "messages": [
                   {
                       "role": "system",
@@ -154,6 +156,8 @@ jobs:
                   print(f"9Router retornou HTTP {error.code}; nova tentativa em {delay}s.")
                   time.sleep(delay)
           body = f"### Revisão de Código (`{model_id}`)\n\n" + res["choices"][0]["message"]["content"]
+          if res["choices"][0].get("finish_reason") == "length":
+              body += "\n\nA resposta atingiu o limite de saída configurado."
           if truncated:
               body += "\n\nA revisão recebeu somente os primeiros 60.000 caracteres do diff."
           body += f"\n\n{marker}"
