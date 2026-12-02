@@ -31,7 +31,13 @@ on:
         required: false
         type: string
         default: "supabase test db supabase/tests/database --local"
+      enable_e2e:
+        description: 'Liga o job E2E. A ferramenta de navegador e agent-browser (definida em e2e_command).'
+        required: false
+        type: boolean
+        default: false
       enable_playwright:
+        description: 'DEPRECADO: use enable_e2e. Mantido so por compatibilidade com pins antigos.'
         required: false
         type: boolean
         default: false
@@ -228,10 +234,10 @@ jobs:
         if: always()
         run: supabase stop --no-backup
 
-  playwright:
-    name: "Playwright (E2E)"
+  e2e:
+    name: "Agent Browser — e2e"
     needs: scope
-    if: inputs.enable_playwright && needs.scope.outputs.run_e2e == 'true'
+    if: (inputs.enable_e2e || inputs.enable_playwright) && needs.scope.outputs.run_e2e == 'true'
     runs-on: ${{ fromJSON(inputs.runner_labels) }}
     timeout-minutes: 30
     concurrency:
@@ -251,13 +257,13 @@ jobs:
       - name: Preparar variaveis de ambiente E2E
         if: inputs.e2e_setup_command != ''
         run: ${{ inputs.e2e_setup_command }}
-      - name: Executar Playwright
+      - name: Executar E2E (agent-browser)
         run: ${{ inputs.e2e_command }}
       - name: Upload de trace em caso de falha
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: playwright-trace
+          name: e2e-falhas
           path: test-results/
       - name: Parar Supabase local
         if: always() && hashFiles('supabase/config.toml') != ''
