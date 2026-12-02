@@ -144,18 +144,36 @@ jobs:
                   "User-Agent": "OpenAI/Python"
               }
           )
+          res = None
+          falha = "sem resposta"
           for attempt in range(3):
               try:
                   with urllib.request.urlopen(req, timeout=180) as r:
-                      res = json.loads(r.read().decode())
+                      raw = r.read().decode()
+                  try:
+                      res = json.loads(raw)
+                  except json.JSONDecodeError:
+                      # Resposta com dados extras depois do JSON (visto no altahu): usa o primeiro objeto.
+                      res, _ = json.JSONDecoder().raw_decode(raw.lstrip())
                   break
               except urllib.error.HTTPError as error:
+                  falha = f"HTTP {error.code}"
                   if error.code not in (429, 502, 503, 504) or attempt == 2:
-                      raise
+                      break
                   delay = 2 ** (attempt + 1)
                   print(f"9Router retornou HTTP {error.code}; nova tentativa em {delay}s.")
                   time.sleep(delay)
-          body = f"### Revisão de Código (`{model_id}`)\n\n" + res["choices"][0]["message"]["content"]
+              except Exception as error:
+                  falha = type(error).__name__
+                  break
+          if res is None:
+              # Revisão é consultiva: indisponibilidade do 9Router não bloqueia a CI.
+              print(f"::warning::Revisão de IA indisponível ({falha}).")
+              body = f"### Revisão de Código (`{model_id}`)\n\n⚠️ Revisão automática indisponível ({falha}). A CI não foi bloqueada. Faça a revisão manual."
+              res = {"choices": [{"message": {"content": ""}}]}
+              body = body
+          else:
+              body = f"### Revisão de Código (`{model_id}`)\n\n" + res["choices"][0]["message"]["content"]
           if res["choices"][0].get("finish_reason") == "length":
               body += "\n\nA resposta atingiu o limite de saída configurado."
           if truncated:
