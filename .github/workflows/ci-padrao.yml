@@ -40,15 +40,15 @@ on:
         type: string
         default: ""
       runner_labels:
-        description: 'Labels do runner em JSON. Default self-hosted da Colmeia.'
+        description: 'Labels do runner em JSON. Default hospedado do GitHub.'
         required: false
         type: string
-        default: '["self-hosted","ci"]'
+        default: '["ubuntu-latest"]'
       hosted:
         description: 'true = runner hospedado do GitHub (instala e cacheia ferramentas).'
         required: false
         type: boolean
-        default: false
+        default: true
       e2e_command:
         required: false
         type: string
