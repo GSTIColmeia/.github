@@ -18,6 +18,7 @@ on:
 jobs:
   review:
     runs-on: [self-hosted, ai-review]
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: write
@@ -86,9 +87,30 @@ jobs:
                   "User-Agent": "OpenAI/Python"
               }
           )
-          with urllib.request.urlopen(req, timeout=180) as r:
-              res = json.loads(r.read().decode())
-          body = f"### Revisão de Código (`{model_id}`)\n\n" + res["choices"][0]["message"]["content"]
+          import sys, time, urllib.error
+          res = None
+          last = "sem tentativa"
+          for attempt in range(1, 4):
+              try:
+                  with urllib.request.urlopen(req, timeout=120) as r:
+                      raw = r.read().decode()
+                  try:
+                      res = json.loads(raw)
+                  except json.JSONDecodeError:
+                      # resposta com dados extras apos o JSON: usa o primeiro objeto valido
+                      res, _ = json.JSONDecoder().raw_decode(raw.lstrip())
+                  break
+              except urllib.error.HTTPError as e:
+                  last = f"HTTP {e.code}"
+                  if e.code in (401, 403):
+                      break  # chave invalida: repetir nao adianta
+              except Exception as e:
+                  last = type(e).__name__
+              time.sleep(5 * attempt)
+          if res is None:
+              body = f"### Revisão de Código (`{model_id}`)\n\n⚠️ Revisão automática indisponível ({last}). A CI não foi bloqueada. Revise manualmente."
+          else:
+              body = f"### Revisão de Código (`{model_id}`)\n\n" + res["choices"][0]["message"]["content"]
           open("/tmp/review.md", "w").write(body)
           PY
 
