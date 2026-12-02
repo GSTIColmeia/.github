@@ -47,6 +47,7 @@ on:
 jobs:
   scope:
     name: "Classificar mudancas"
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: [self-hosted, ci]
     outputs:
       docs_only: ${{ steps.scope.outputs.docs_only }}
