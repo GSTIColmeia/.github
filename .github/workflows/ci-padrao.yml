@@ -39,6 +39,16 @@ on:
         required: false
         type: string
         default: ""
+      runner_labels:
+        description: 'Labels do runner em JSON. Default self-hosted da Colmeia.'
+        required: false
+        type: string
+        default: '["self-hosted","ci"]'
+      hosted:
+        description: 'true = runner hospedado do GitHub (instala e cacheia ferramentas).'
+        required: false
+        type: boolean
+        default: false
       e2e_command:
         required: false
         type: string
@@ -48,7 +58,8 @@ jobs:
   scope:
     name: "Classificar mudancas"
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    runs-on: [self-hosted, ci]
+    runs-on: ${{ fromJSON(inputs.runner_labels) }}
+    timeout-minutes: 30
     outputs:
       docs_only: ${{ steps.scope.outputs.docs_only }}
       run_db: ${{ steps.scope.outputs.run_db }}
@@ -97,13 +108,33 @@ jobs:
     name: "Tipos, Lint, Vitest e Build"
     needs: scope
     if: needs.scope.outputs.docs_only != 'true'
-    runs-on: [self-hosted, ci]
+    runs-on: ${{ fromJSON(inputs.runner_labels) }}
+    timeout-minutes: 30
     env:
       LOVABLE_API_KEY: ci-mock-only
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: Preparar ferramentas (runner hospedado)
+        if: inputs.hosted
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Cache do Bun (runner hospedado)
+        if: inputs.hosted
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock','bun.lockb') }}
+          restore-keys: bun-${{ runner.os }}-
+      - name: Cache do TypeScript (runner hospedado)
+        if: inputs.hosted
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/tsc
+          key: tsc-${{ runner.os }}-${{ github.repository }}-${{ github.sha }}
+          restore-keys: tsc-${{ runner.os }}-${{ github.repository }}-
       - name: Instalar dependencias (cache local Bun)
         run: bun install --frozen-lockfile --prefer-offline
       - name: Typecheck incremental (tsc)
@@ -145,9 +176,15 @@ jobs:
     name: "Edge Functions (Deno check)"
     needs: scope
     if: inputs.enable_deno_functions && needs.scope.outputs.docs_only != 'true'
-    runs-on: [self-hosted, ci]
+    runs-on: ${{ fromJSON(inputs.runner_labels) }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - name: Preparar Deno (runner hospedado)
+        if: inputs.hosted
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
       - name: Checar tipos das Edge Functions
         run: |
           shopt -s nullglob
@@ -160,12 +197,26 @@ jobs:
     name: "Banco Supabase (Cache + Testes SQL)"
     needs: scope
     if: inputs.enable_supabase_db && needs.scope.outputs.run_db == 'true'
-    runs-on: [self-hosted, ci]
+    runs-on: ${{ fromJSON(inputs.runner_labels) }}
+    timeout-minutes: 30
     concurrency:
       group: supabase-${{ github.repository }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
+      - name: Preparar Supabase CLI e zstd (runner hospedado)
+        if: inputs.hosted
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq zstd
+          curl -fsSL https://github.com/supabase/cli/releases/latest/download/supabase_linux_amd64.tar.gz | sudo tar -xz -C /usr/local/bin supabase
+          supabase --version
+      - name: Cache do dump Postgres (runner hospedado)
+        if: inputs.hosted
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pg-dumps
+          key: pgdump-${{ github.repository }}-${{ hashFiles('supabase/config.toml','supabase/migrations/*.sql','supabase/roles.sql') }}
+          restore-keys: pgdump-${{ github.repository }}-
       - name: Subir Postgres com cache de migrations e db_template
         uses: GSTIColmeia/.github/actions/supabase-db-cache@main
         with:
@@ -181,7 +232,8 @@ jobs:
     name: "Playwright (E2E)"
     needs: scope
     if: inputs.enable_playwright && needs.scope.outputs.run_e2e == 'true'
-    runs-on: [self-hosted, ci]
+    runs-on: ${{ fromJSON(inputs.runner_labels) }}
+    timeout-minutes: 30
     concurrency:
       group: supabase-${{ github.repository }}
       cancel-in-progress: false
