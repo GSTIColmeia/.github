@@ -55,6 +55,14 @@ on:
         required: false
         type: boolean
         default: true
+      self_hosted_verify:
+        description: 'Permite migrar somente verify para o pool proprio em repos privados e PRs internos.'
+        type: boolean
+        default: false
+      self_hosted_labels:
+        description: 'Labels JSON do pool compartilhado de CI.'
+        type: string
+        default: '["self-hosted","linux","ci"]'
       e2e_command:
         required: false
         type: string
@@ -114,7 +122,7 @@ jobs:
     name: "Tipos, Lint, Vitest e Build"
     needs: scope
     if: needs.scope.outputs.docs_only != 'true'
-    runs-on: ${{ fromJSON(inputs.runner_labels) }}
+    runs-on: ${{ fromJSON(inputs.self_hosted_verify && github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && inputs.self_hosted_labels || inputs.runner_labels) }}
     timeout-minutes: 30
     env:
       LOVABLE_API_KEY: ci-mock-only
@@ -122,32 +130,43 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Preparar ferramentas (runner hospedado)
-        if: inputs.hosted
+        if: runner.environment == 'github-hosted'
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
       - name: Cache do Bun (runner hospedado)
-        if: inputs.hosted
+        if: runner.environment == 'github-hosted'
         uses: actions/cache@v4
         with:
           path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock','bun.lockb') }}
-          restore-keys: bun-${{ runner.os }}-
+          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock','bun.lockb') }}
+          restore-keys: bun-${{ runner.os }}-${{ runner.arch }}-
       - name: Cache do TypeScript (runner hospedado)
-        if: inputs.hosted
+        if: runner.environment == 'github-hosted'
         uses: actions/cache@v4
         with:
           path: ~/.cache/tsc
-          key: tsc-${{ runner.os }}-${{ github.repository }}-${{ github.sha }}
-          restore-keys: tsc-${{ runner.os }}-${{ github.repository }}-
+          key: tsc-${{ runner.os }}-${{ runner.arch }}-${{ github.repository }}-${{ github.sha }}
+          restore-keys: tsc-${{ runner.os }}-${{ runner.arch }}-${{ github.repository }}-
+      - name: Limitar concorrencia e diagnosticar runner proprio
+        if: runner.environment == 'self-hosted'
+        run: |
+          echo "VITEST_MAX_WORKERS=2" >> "$GITHUB_ENV"
+          nproc
+          free -h
       - name: Instalar dependencias (cache local Bun)
         run: bun install --frozen-lockfile --prefer-offline
       - name: Typecheck incremental (tsc)
         run: |
-          SLUG=$(basename "$GITHUB_REPOSITORY" | tr -cd 'a-zA-Z0-9_-')
+          SLUG=$(echo "$GITHUB_REPOSITORY" | tr '/ ' '__' | tr -cd 'a-zA-Z0-9_-')
+          CACHE_RUNNER=hosted
+          if [ "$RUNNER_ENVIRONMENT" = "self-hosted" ]; then
+            CACHE_RUNNER=$(echo "$RUNNER_NAME" | tr -cd 'a-zA-Z0-9_-')
+          fi
           mkdir -p "$HOME/.cache/tsc"
-          bunx tsc --noEmit --incremental --tsBuildInfoFile "$HOME/.cache/tsc/${RUNNER_NAME}-${SLUG}.tsbuildinfo"
+          bunx tsc --noEmit --incremental --tsBuildInfoFile "$HOME/.cache/tsc/${CACHE_RUNNER}-${SLUG}.tsbuildinfo"
       - name: Lint
         if: inputs.enable_lint
         run: bun run lint
