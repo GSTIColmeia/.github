@@ -38,6 +38,8 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # O sandbox do Strix roda em Docker rootless e muda o dono dos arquivos que monta (uid do subordinado).
+      # Por isso o código vai para uma cópia e os relatórios ficam em outra pasta, nunca dentro do checkout.
       - name: Rodar o Strix
         id: scan
         env:
@@ -49,21 +51,33 @@ jobs:
           [[ "$SCAN_MODE" =~ ^(quick|standard|deep)$ ]] || { echo "::error::scan_mode inválido"; exit 1; }
           [[ "$FAIL_ON" =~ ^(low|medium|high|critical)$ ]] || { echo "::error::fail_on inválido"; exit 1; }
           [[ "$MAX_BUDGET" =~ ^[0-9]+(\.[0-9]+)?$ ]] || { echo "::error::max_budget_usd inválido"; exit 1; }
+          work="$RUNNER_TEMP/strix"; mkdir -p "$work/run"
+          cp -a "$GITHUB_WORKSPACE" "$work/target"
           set -a; . /etc/colmeia-ci/strix.env; set +a   # STRIX_LLM, LLM_API_KEY e, se houver, LLM_API_BASE
           export PATH="$HOME/.local/bin:$PATH"
           strix --version
+          cd "$work/run"
           code=0
-          strix -n -t ./ --scan-mode "$SCAN_MODE" --fail-on "$FAIL_ON" --max-budget "$MAX_BUDGET" || code=$?
+          # O 9Router não informa preço, então --max-budget não consegue parar o scan. O limite real é o tempo
+          # (timeout) e o teto de gasto da chave no 9Router.
+          timeout 50m strix -n -t "$work/target" --scan-mode "$SCAN_MODE" --fail-on "$FAIL_ON" --max-budget "$MAX_BUDGET" || code=$?
           echo "exit_code=$code" >> "$GITHUB_OUTPUT"
-          # 0 = sem achados; 2 = achados; 1 = erro do Strix. O job só falha em erro do Strix.
+          # 0 = sem achados; 2 = achados; 124 = estourou o tempo (o relatório parcial vale); 1 = erro do Strix.
+          if [ "$code" = 124 ]; then echo "::warning::O Strix passou de 50 minutos e foi parado. O relatório é parcial."; code=0; fi
           [ "$code" = 0 ] || [ "$code" = 2 ] || { echo "::error::Strix terminou com erro (código $code)."; exit 1; }
+
+      - name: Devolver os arquivos ao usuário do runner
+        if: always()
+        run: |
+          # No Docker rootless, o root do container é o usuário ci-db. Assim o chown abaixo desfaz o dono estranho.
+          [ -d "$RUNNER_TEMP/strix" ] && docker run --rm -v "$RUNNER_TEMP/strix:/w" alpine chown -R 0:0 /w || true
 
       - name: Guardar os relatórios
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: strix-report
-          path: strix_runs/
+          path: ${{ runner.temp }}/strix/run/strix_runs/
           if-no-files-found: ignore
           retention-days: 30
 
@@ -78,7 +92,7 @@ jobs:
           set -euo pipefail
           api() { curl -fsS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" "$@"; }
           api -X POST "$GITHUB_API_URL/repos/$REPO/labels" -d '{"name":"security-scan","color":"b60205"}' >/dev/null 2>&1 || true
-          report="$(find strix_runs -type f -name '*.md' 2>/dev/null | head -1 || true)"
+          report="$(find "$RUNNER_TEMP/strix/run/strix_runs" -type f -name '*.md' 2>/dev/null | head -1 || true)"
           body="O scan semanal do Strix achou problemas de severidade **$FAIL_ON ou maior**."$'\n\n'"Relatório completo: artefato \`strix-report\` na execução $RUN_URL"
           if [ -n "$report" ]; then
             body+=$'\n\n'"Trecho do relatório:"$'\n\n'"$(head -c 6000 "$report")"
@@ -86,3 +100,7 @@ jobs:
           api -X POST "$GITHUB_API_URL/repos/$REPO/issues" \
             -d "$(jq -n --arg t "[security-scan] Achados do Strix em $(date -u +%F)" --arg b "$body" '{title:$t,body:$b,labels:["security-scan"]}')" >/dev/null
           echo "Issue aberta."
+
+      - name: Limpar a pasta temporária
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/strix"
