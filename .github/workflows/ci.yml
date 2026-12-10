@@ -41,6 +41,10 @@ on:
         description: "Comando da prova de concorrência (usa Postgres descartável). Vazio = desligado."
         type: string
         default: ""
+      concurrency_db_name:
+        description: "Nome do banco descartável da prova de concorrência (o teste do repositório pode exigir um nome fixo)."
+        type: string
+        default: "concorrencia"
       concurrency_paths_regex:
         description: "Se o diff casar com este regex, a prova de concorrência roda."
         type: string
@@ -221,18 +225,18 @@ jobs:
         image: postgres:17.12
         env:
           POSTGRES_PASSWORD: ci-descartavel
-          POSTGRES_DB: concorrencia
+          POSTGRES_DB: ${{ inputs.concurrency_db_name }}
         ports:
           - 127.0.0.1::5432
         options: >-
-          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d concorrencia"
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d ${{ inputs.concurrency_db_name }}"
           --health-interval 5s --health-timeout 5s --health-retries 20
     steps:
       - uses: actions/checkout@v4.2.2
       - run: bun install --frozen-lockfile --prefer-offline
       - name: Rodar a prova
         env:
-          CONCORRENCIA_PG_URL: postgres://postgres:ci-descartavel@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/concorrencia
+          CONCORRENCIA_PG_URL: postgres://postgres:ci-descartavel@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/${{ inputs.concurrency_db_name }}
           CONCORRENCIA_PG_OBRIGATORIA: "1"
           CONCURRENCY_COMMAND: ${{ inputs.concurrency_command }}
         run: bash -c "$CONCURRENCY_COMMAND"
