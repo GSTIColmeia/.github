@@ -1,0 +1,88 @@
+name: Security scan (Strix, reusable)
+
+# Scan de segurança semanal com o Strix (https://docs.strix.ai). Roda no ci-db, não bloqueia merge.
+# Se achar algo no nível de --fail-on ou acima, abre uma issue "security-scan" no repositório que chamou.
+# Chave do LLM: /etc/colmeia-ci/strix.env no servidor (legível só pelo usuário ci-db). Nunca em secret do repositório.
+# O caller precisa de: permissions: contents: read, issues: write.
+
+on:
+  workflow_call:
+    inputs:
+      scan_mode:
+        description: "quick | standard | deep. Para a rotina semanal, use standard (cerca de 30 min, segundo a documentação)."
+        type: string
+        default: "standard"
+      fail_on:
+        description: "Severidade mínima que conta como achado (low, medium, high, critical)."
+        type: string
+        default: "high"
+      max_budget_usd:
+        description: "Teto de gasto com o LLM nesta execução, em dólares."
+        type: string
+        default: "5"
+
+permissions:
+  contents: read
+
+jobs:
+  strix:
+    name: "strix"
+    runs-on: [self-hosted, ci-db]
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Rodar o Strix
+        id: scan
+        env:
+          SCAN_MODE: ${{ inputs.scan_mode }}
+          FAIL_ON: ${{ inputs.fail_on }}
+          MAX_BUDGET: ${{ inputs.max_budget_usd }}
+        run: |
+          set -uo pipefail
+          [[ "$SCAN_MODE" =~ ^(quick|standard|deep)$ ]] || { echo "::error::scan_mode inválido"; exit 1; }
+          [[ "$FAIL_ON" =~ ^(low|medium|high|critical)$ ]] || { echo "::error::fail_on inválido"; exit 1; }
+          [[ "$MAX_BUDGET" =~ ^[0-9]+(\.[0-9]+)?$ ]] || { echo "::error::max_budget_usd inválido"; exit 1; }
+          set -a; . /etc/colmeia-ci/strix.env; set +a   # STRIX_LLM, LLM_API_KEY e, se houver, LLM_API_BASE
+          export PATH="$HOME/.local/bin:$PATH"
+          strix --version
+          code=0
+          strix -n -t ./ --scan-mode "$SCAN_MODE" --fail-on "$FAIL_ON" --max-budget "$MAX_BUDGET" || code=$?
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          # 0 = sem achados; 2 = achados; 1 = erro do Strix. O job só falha em erro do Strix.
+          [ "$code" = 0 ] || [ "$code" = 2 ] || { echo "::error::Strix terminou com erro (código $code)."; exit 1; }
+
+      - name: Guardar os relatórios
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: strix-report
+          path: strix_runs/
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Abrir issue se houve achados
+        if: steps.scan.outputs.exit_code == '2'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          FAIL_ON: ${{ inputs.fail_on }}
+        run: |
+          set -euo pipefail
+          api() { curl -fsS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" "$@"; }
+          api -X POST "$GITHUB_API_URL/repos/$REPO/labels" -d '{"name":"security-scan","color":"b60205"}' >/dev/null 2>&1 || true
+          report="$(find strix_runs -type f -name '*.md' 2>/dev/null | head -1 || true)"
+          body="O scan semanal do Strix achou problemas de severidade **$FAIL_ON ou maior**."$'\n\n'"Relatório completo: artefato \`strix-report\` na execução $RUN_URL"
+          if [ -n "$report" ]; then
+            body+=$'\n\n'"Trecho do relatório:"$'\n\n'"$(head -c 6000 "$report")"
+          fi
+          api -X POST "$GITHUB_API_URL/repos/$REPO/issues" \
+            -d "$(jq -n --arg t "[security-scan] Achados do Strix em $(date -u +%F)" --arg b "$body" '{title:$t,body:$b,labels:["security-scan"]}')" >/dev/null
+          echo "Issue aberta."
