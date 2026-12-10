@@ -13,7 +13,7 @@ TOOLS_DIR=/opt/colmeia-tools
 CONF_DIR=/etc/colmeia-ci
 VERSIONS_FILE="$CONF_DIR/versions.env"
 # usuário:limite de memória:usa docker
-RUNNERS=("ci-fast:2G:no" "ci-db:3G:yes")
+RUNNERS=("ci-fast:4G:no" "ci-db:3G:yes")
 
 log() { printf '\n==> %s\n' "$*"; }
 die() { printf 'ERRO: %s\n' "$*" >&2; exit 1; }
