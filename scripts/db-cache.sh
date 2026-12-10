@@ -93,7 +93,8 @@ docker volume rm -f "$VOL" >/dev/null 2>&1 || true
 if [ "$HIT" = "true" ]; then
   t0=$(date +%s)
   echo "[db-cache] CACHE HIT -> restaurando volume $VOL..."
-  touch -c "$CACHE_FILE"
+  # Em Docker rootless o arquivo do cache pode ficar com dono diferente do usuário do runner. Atualizar a data é só higiene.
+  touch -c "$CACHE_FILE" 2>/dev/null || true
   docker volume create "$VOL" >/dev/null
   docker run --rm -v "${VOL}:/pgdata" -v "${CACHE_DIR}:/cache:ro" "$HELPER_IMAGE" \
     tar -I 'zstd -d' -xf "/cache/$(basename "$CACHE_FILE")" -C /pgdata
@@ -108,8 +109,15 @@ else
   docker stop "$PG_CONTAINER" >/dev/null
   TMP_NAME=".tmp-${REPO_SLUG}-${HASH}-$$.tar.zst"
   UID_GID="$(id -u):$(id -g)"
+  # Em Docker rootless, o root do container já é o usuário do runner. Um chown para o uid real jogaria o arquivo
+  # para um uid secundário e o runner perderia o dono dele. Só faça chown em Docker comum.
+  if docker info --format '{{.SecurityOptions}}' 2>/dev/null | grep -q rootless; then
+    CHOWN_CMD="true"
+  else
+    CHOWN_CMD="chown '${UID_GID}' '/cache/${TMP_NAME}'"
+  fi
   docker run --rm -v "${VOL}:/pgdata:ro" -v "${CACHE_DIR}:/cache" "$HELPER_IMAGE" \
-    sh -c "tar -I 'zstd -1 -T0' -cf '/cache/${TMP_NAME}' -C /pgdata . && chown '${UID_GID}' '/cache/${TMP_NAME}'"
+    sh -c "tar -I 'zstd -1 -T0' -cf '/cache/${TMP_NAME}' -C /pgdata . && ${CHOWN_CMD}"
   mv -f "${CACHE_DIR}/${TMP_NAME}" "$CACHE_FILE"
   docker start "$PG_CONTAINER" >/dev/null
   until docker exec "$PG_CONTAINER" pg_isready -U postgres >/dev/null 2>&1; do

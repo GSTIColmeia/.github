@@ -21,10 +21,8 @@ runs:
       env:
         SUPABASE_START_FLAGS: ${{ inputs.start_flags }}
       run: |
-        SCRIPT="/usr/local/bin/colmeia-db-cache"
-        if [ ! -x "$SCRIPT" ]; then
-          SCRIPT="${{ github.action_path }}/../../scripts/db-cache.sh"
-        fi
+        # Sempre o script da versão fixada da action. A cópia em /usr/local/bin ficava velha quando o script mudava.
+        SCRIPT="${{ github.action_path }}/../../scripts/db-cache.sh"
         ARGS=("${{ inputs.mode }}")
         if [ "${{ inputs.with_template }}" = "true" ]; then
           ARGS+=("--with-template")
