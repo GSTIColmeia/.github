@@ -1,69 +1,57 @@
-# Padrão de CI, Revisão IA e Banco — GSTIColmeia
+# CI self-hosted — GSTIColmeia
 
-Repositório central de automação da organização `GSTIColmeia`. A CI usa o runner próprio `clm-ntg-srv01`. A revisão por IA usa um runner hospedado pelo GitHub.
+Este repositório guarda a automação central da organização `GSTIColmeia`. Toda a CI roda em runners próprios. Não use `ubuntu-latest`.
 
-## 1. `.github/workflows/ci.yml` (projetos novos ou migrados)
+## Máquinas
+
+| Máquina | Runner | Função |
+| --- | --- | --- |
+| Integrator (`clm-ntg-srv01`) | `ci-fast` | Escopo, tipos, lint, Vitest, build, Deno e o `ci-ok`. |
+| Integrator (`clm-ntg-srv01`) | `ci-db` | Banco (pgTAP), e2e e prova de concorrência. Usa Docker rootless. |
+| CLM-OCI-SRV01 | `ci-light` | Só a revisão por IA. Guarda a chave do 9Router. |
+| CLM-OCI-SRV00 | — | Monitor da CI. Abre e fecha issues `ci-alert`. |
+
+## Como um repositório usa a CI
+
+Crie `.github/workflows/ci.yml` com uma chamada ao workflow central. Fixe o commit (SHA), nunca uma branch.
+
 ```yaml
-name: CI
-
-on:
-  push:
-    branches: [main]
-    paths-ignore:
-      - '**.md'
-      - 'docs/**'
-  pull_request:
-    types: [opened, synchronize, reopened]
-
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
-
-permissions:
-  contents: read
-
 jobs:
   ci:
-    uses: GSTIColmeia/.github/.github/workflows/ci-padrao.yml@eb4a4d2979ece8b3a43e943642ca41d3238e9051
+    uses: GSTIColmeia/.github/.github/workflows/ci.yml@<sha-validado>
     with:
-      enable_supabase_db: false
-      enable_deno_functions: false
+      db: false
+      ai_review: true          # só depois que o ci-light estiver no ar
+    permissions:
+      contents: read
+      pull-requests: write     # exigido por ai_review
+      issues: write            # exigido por ai_review
+      actions: read            # exigido pelo ci-ok
 ```
 
-## 2. `.github/workflows/pr-review.yml`
-```yaml
-name: PR Review IA
+O check obrigatório de merge é `ci / ci-ok`. Para trocar a versão, abra um PR que muda o SHA. Para voltar, restaure o SHA anterior.
 
-on:
-  pull_request:
-    types: [opened, synchronize, reopened, labeled]
+## Revisão por IA (`ai_review: true`)
 
-concurrency:
-  group: pr-review-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+- Roda no `ci-light`, só em PR pronto (não em rascunho).
+- Lê o diff pela API do GitHub. Não faz checkout do código.
+- A chave do 9Router fica em `/etc/ci-light/router.env`. Só o usuário `ci-light` lê o arquivo.
+- Um achado crítico reprova o `ci-ok`. Se a IA não responde, o `ci-ok` passa com aviso.
+- O diff enviado tem limite de 60.000 caracteres.
 
-permissions:
-  contents: read
-  pull-requests: write
-  issues: write
+## Scripts de instalação
 
-jobs:
-  ai-review:
-    uses: GSTIColmeia/.github/.github/workflows/ai-pr-review.yml@8fea666b603b9516b81ab8cc73f40c8a3a39fd64
-    secrets:
-      ROUTER_API_KEY: ${{ secrets.ROUTER_API_KEY }}
-```
+Rode cada script no servidor indicado. Os scripts pedem os tokens sem mostrar o que você digita. Nunca cole token no chat.
 
-O secret `ROUTER_API_KEY` deve ser configurado no repositório consumidor por um mecanismo seguro. A revisão usa `cx/codex-auto-review` como modelo padrão e é consultiva. Ela atualiza o comentário anterior da automação e reutiliza o resultado quando o diff e o modelo não mudam. O conteúdo enviado tem limite de 60.000 caracteres e a solicitação define até 2.048 tokens de saída. O comentário informa quando a API sinaliza que um desses limites foi atingido.
+| Script | Servidor |
+| --- | --- |
+| `infra/ci-server/setup-ci-server.sh` | Integrator |
+| `infra/ci-server/install-probe.sh` | Integrator (sonda de leitura para o monitor) |
+| `infra/ci-light/setup-ci-light.sh` | CLM-OCI-SRV01 |
+| `infra/monitor/setup-monitor.sh` | CLM-OCI-SRV00 |
 
-Respostas HTTP temporárias recebem até duas novas tentativas com o mesmo modelo. A execução hospedada consome a franquia de Actions do proprietário do repositório. Com o orçamento atual da organização, o consumo pago adicional está bloqueado e a revisão pode ficar indisponível quando a franquia terminar.
+Cada script aceita `--selftest` (ou, no monitor, roda uma vez e mostra o resultado).
 
-Para atualizar um workflow, selecione um commit central validado, abra um PR alterando o SHA no projeto e confira os checks antes de integrá-lo. Para reverter, abra um PR restaurando o SHA anterior validado. Preserve o acesso às versões referenciadas por tags ou branches.
+## Action `actions/supabase-db-cache`
 
-## 3. Action `actions/supabase-db-cache`
-Restaura o volume Postgres do Supabase em ~5 s por hash SHA-256 de `supabase/migrations/` e cria `db_template` para testes SQL paralelos (`CREATE DATABASE worker_N TEMPLATE db_template` em ~0,1 s).
-
-## 4. `.gitattributes` padrão
-```gitattributes
-supabase/migrations/** linguist-generated=true
-```
+Guarda o volume Postgres do Supabase por hash de `supabase/migrations/`. Cria o banco `db_template` para testes paralelos.
