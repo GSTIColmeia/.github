@@ -23,6 +23,10 @@ on:
       build:
         type: boolean
         default: true
+      lint:
+        description: "Roda bun run lint no job fast. Desligue só em repositório que ainda não passa no lint, e registre o motivo no caller."
+        type: boolean
+        default: true
       db_test_command:
         type: string
         default: "supabase test db supabase/tests/database --local"
@@ -131,6 +135,7 @@ jobs:
           mkdir -p "$HOME/.cache/tsc"
           bunx tsc --noEmit --incremental --tsBuildInfoFile "$HOME/.cache/tsc/${RUNNER_NAME}-${SLUG}.tsbuildinfo"
       - name: Lint
+        if: inputs.lint
         run: bun run lint
       - name: Vitest
         env:
