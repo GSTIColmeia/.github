@@ -1,0 +1,274 @@
+name: CI (Reusable - Colmeia)
+
+# Workflow central de CI da org GSTIColmeia. Roda só nos runners próprios:
+#   ci-fast: escopo, tipos, lint, Vitest, build, Deno e o ci-ok
+#   ci-db:   banco (pgTAP), e2e e prova de concorrência (precisam de Docker)
+# O check obrigatório de merge é o job `ci-ok` (aparece como "ci / ci-ok" no repositório que chama).
+
+on:
+  workflow_call:
+    inputs:
+      db:
+        description: "Liga o job de banco (supabase db start + db_test_command)."
+        type: boolean
+        default: false
+      deno:
+        description: "Liga o deno check das Edge Functions."
+        type: boolean
+        default: false
+      e2e:
+        description: "Liga o job e2e (stack Supabase enxuta + e2e_command)."
+        type: boolean
+        default: false
+      build:
+        type: boolean
+        default: true
+      db_test_command:
+        type: string
+        default: "supabase test db supabase/tests/database --local"
+      e2e_command:
+        type: string
+        default: "bun run test:e2e"
+      e2e_setup_command:
+        description: "Comando opcional antes do e2e (variáveis de ambiente)."
+        type: string
+        default: ""
+      pr_test_script:
+        description: "Script do repositório que roda os testes de PR (recebe CHANGED_FILE e FULL_SUITE). Vazio = lógica padrão."
+        type: string
+        default: ""
+      concurrency_command:
+        description: "Comando da prova de concorrência (usa Postgres descartável). Vazio = desligado."
+        type: string
+        default: ""
+      concurrency_paths_regex:
+        description: "Se o diff casar com este regex, a prova de concorrência roda."
+        type: string
+        default: '^(supabase/|src/test/|package\.json|bun\.lock)'
+      sensitive_regex:
+        description: "Diff que casa com este regex liga o Vitest completo e o banco."
+        type: string
+        default: '^(supabase/|src/test/|vitest\.config|package\.json|bun\.lock|tsconfig|\.github/workflows/|scripts/check-)|auth|permiss|financ|billing|cobranc|migration'
+
+permissions:
+  contents: read
+
+env:
+  LOVABLE_API_KEY: ci-mock-only
+
+jobs:
+  scope:
+    name: "Classificar mudanças"
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: [self-hosted, ci-fast]
+    timeout-minutes: 10
+    outputs:
+      docs_only: ${{ steps.scope.outputs.docs_only }}
+      full_suite: ${{ steps.scope.outputs.full_suite }}
+      run_db: ${{ steps.scope.outputs.run_db }}
+      run_e2e: ${{ steps.scope.outputs.run_e2e }}
+      run_concurrency: ${{ steps.scope.outputs.run_concurrency }}
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          fetch-depth: 0
+      - name: Classificar o diff
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          SENSITIVE_RE: ${{ inputs.sensitive_regex }}
+          CONCURRENCY_RE: ${{ inputs.concurrency_paths_regex }}
+        run: |
+          set -euo pipefail
+          out() { echo "$1=$2" >> "$GITHUB_OUTPUT"; }
+          all_on() { out docs_only false; out full_suite true; out run_db true; out run_e2e true; out run_concurrency true; }
+          # Fora de PR (push na main, agendado, manual): liga tudo.
+          if [ "$EVENT" != "pull_request" ]; then all_on; exit 0; fi
+          CHANGED="$RUNNER_TEMP/changed-files.txt"
+          # Sem como classificar o diff: liga tudo (a falha vai para o lado seguro).
+          if ! git diff --name-only "$BASE_SHA"...HEAD > "$CHANGED" 2>/dev/null || [ ! -s "$CHANGED" ]; then all_on; exit 0; fi
+          cat "$CHANGED"
+          DOCS_RE='^(docs/|\.github/ISSUE_TEMPLATE/|(README|CHANGELOG|CONTRIBUTING|LICENSE)[^/]*$)|\.(md|mdx|gitattributes)$'
+          if ! grep -Evq "$DOCS_RE" "$CHANGED"; then
+            out docs_only true; out full_suite false; out run_db false; out run_e2e false; out run_concurrency false; exit 0
+          fi
+          out docs_only false
+          if grep -Eiq "$SENSITIVE_RE" "$CHANGED"; then out full_suite true; out run_db true; else out full_suite false;
+            if grep -Eq '^(supabase/|scripts/check-)' "$CHANGED"; then out run_db true; else out run_db false; fi
+          fi
+          if grep -Eq '^(src/|supabase/|e2e/|tests/|playwright\.config|package\.json|bun\.lock|\.github/workflows/)' "$CHANGED"; then out run_e2e true; else out run_e2e false; fi
+          if grep -Eiq "$CONCURRENCY_RE" "$CHANGED"; then out run_concurrency true; else out run_concurrency false; fi
+
+  fast:
+    name: "Tipos, Lint, Vitest e Build"
+    needs: scope
+    if: needs.scope.outputs.docs_only != 'true'
+    runs-on: [self-hosted, ci-fast]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          fetch-depth: 0
+      - name: Instalar dependências
+        run: bun install --frozen-lockfile --prefer-offline
+      - name: Typecheck incremental
+        run: |
+          SLUG=$(basename "$GITHUB_REPOSITORY" | tr -cd 'a-zA-Z0-9_-')
+          mkdir -p "$HOME/.cache/tsc"
+          bunx tsc --noEmit --incremental --tsBuildInfoFile "$HOME/.cache/tsc/${RUNNER_NAME}-${SLUG}.tsbuildinfo"
+      - name: Lint
+        run: bun run lint
+      - name: Vitest
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          FULL_SUITE: ${{ needs.scope.outputs.full_suite }}
+          PR_TEST_SCRIPT: ${{ inputs.pr_test_script }}
+        run: |
+          set -euo pipefail
+          CHANGED="$RUNNER_TEMP/changed-files.txt"
+          if [ "$EVENT" = "pull_request" ]; then git diff --name-only "$BASE_SHA"...HEAD > "$CHANGED"; else : > "$CHANGED"; fi
+          export CHANGED_FILE="$CHANGED"
+          if [ "$EVENT" != "pull_request" ]; then bun run test; exit 0; fi
+          if [ -n "$PR_TEST_SCRIPT" ]; then bash "$PR_TEST_SCRIPT"; exit 0; fi
+          if [ "$FULL_SUITE" = "true" ]; then bun run test; exit 0; fi
+          mapfile -t FILES < <(grep -E '^src/.*\.(ts|tsx)$' "$CHANGED" || true)
+          if [ "${#FILES[@]}" -eq 0 ]; then echo "Nenhum .ts/.tsx em src/ alterado: sem Vitest."; exit 0; fi
+          bunx vitest related --run --passWithNoTests "${FILES[@]}"
+      - name: Build
+        if: inputs.build
+        run: bun run build
+
+  deno:
+    name: "Edge Functions (Deno check)"
+    needs: scope
+    if: inputs.deno && needs.scope.outputs.docs_only != 'true'
+    runs-on: [self-hosted, ci-fast]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4.2.2
+      - name: Checar tipos das Edge Functions
+        run: |
+          shopt -s nullglob
+          FILES=(supabase/functions/*/index.ts)
+          if [ "${#FILES[@]}" -gt 0 ]; then deno check --no-config --node-modules-dir=none "${FILES[@]}"; fi
+
+  db:
+    name: "Banco Supabase (pgTAP e checagens SQL)"
+    needs: scope
+    if: inputs.db && needs.scope.outputs.run_db == 'true'
+    runs-on: [self-hosted, ci-db]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4.2.2
+      - name: Subir Postgres com cache de migrations
+        uses: GSTIColmeia/.github/actions/supabase-db-cache@4cd406e5b403365c6ad9e7b743eac8b367d9b2c0
+        with:
+          mode: db
+          with_template: "true"
+      - name: Testes de banco
+        env:
+          DB_TEST_COMMAND: ${{ inputs.db_test_command }}
+        run: bash -c "$DB_TEST_COMMAND"
+      - name: Parar Supabase local
+        if: always()
+        run: supabase stop --no-backup || true
+
+  e2e:
+    name: "E2E (agent-browser)"
+    needs: scope
+    if: inputs.e2e && needs.scope.outputs.run_e2e == 'true'
+    runs-on: [self-hosted, ci-db]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4.2.2
+      - name: Instalar dependências
+        run: bun install --frozen-lockfile --prefer-offline
+      - name: Subir stack Supabase enxuta com cache
+        if: hashFiles('supabase/config.toml') != ''
+        uses: GSTIColmeia/.github/actions/supabase-db-cache@4cd406e5b403365c6ad9e7b743eac8b367d9b2c0
+        with:
+          mode: stack
+      - name: Preparar variáveis do e2e
+        if: inputs.e2e_setup_command != ''
+        env:
+          SETUP_COMMAND: ${{ inputs.e2e_setup_command }}
+        run: bash -c "$SETUP_COMMAND"
+      - name: Rodar e2e
+        env:
+          E2E_COMMAND: ${{ inputs.e2e_command }}
+        run: bash -c "$E2E_COMMAND"
+      - name: Guardar rastros da falha
+        if: failure()
+        uses: actions/upload-artifact@v4.6.2
+        with:
+          name: e2e-falhas
+          path: test-results/
+          if-no-files-found: ignore
+      - name: Parar Supabase local
+        if: always() && hashFiles('supabase/config.toml') != ''
+        run: supabase stop --no-backup || true
+
+  concurrency:
+    name: "Prova de concorrência"
+    needs: scope
+    if: inputs.concurrency_command != '' && needs.scope.outputs.run_concurrency == 'true'
+    runs-on: [self-hosted, ci-db]
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17.12
+        env:
+          POSTGRES_PASSWORD: ci-descartavel
+          POSTGRES_DB: concorrencia
+        ports:
+          - 127.0.0.1::5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d concorrencia"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4.2.2
+      - run: bun install --frozen-lockfile --prefer-offline
+      - name: Rodar a prova
+        env:
+          CONCORRENCIA_PG_URL: postgres://postgres:ci-descartavel@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/concorrencia
+          CONCORRENCIA_PG_OBRIGATORIA: "1"
+          CONCURRENCY_COMMAND: ${{ inputs.concurrency_command }}
+        run: bash -c "$CONCURRENCY_COMMAND"
+
+  ci-ok:
+    name: "ci-ok"
+    needs: [scope, fast, deno, db, e2e, concurrency]
+    if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    runs-on: [self-hosted, ci-fast]
+    timeout-minutes: 5
+    steps:
+      - name: Decidir se o PR pode entrar
+        env:
+          # Quais jobs eram obrigatórios, segundo o escopo e as entradas do workflow.
+          EXPECT_FAST: ${{ needs.scope.outputs.docs_only != 'true' }}
+          EXPECT_DENO: ${{ inputs.deno && needs.scope.outputs.docs_only != 'true' }}
+          EXPECT_DB: ${{ inputs.db && needs.scope.outputs.run_db == 'true' }}
+          EXPECT_E2E: ${{ inputs.e2e && needs.scope.outputs.run_e2e == 'true' }}
+          EXPECT_CONCURRENCY: ${{ inputs.concurrency_command != '' && needs.scope.outputs.run_concurrency == 'true' }}
+          R_SCOPE: ${{ needs.scope.result }}
+          R_FAST: ${{ needs.fast.result }}
+          R_DENO: ${{ needs.deno.result }}
+          R_DB: ${{ needs.db.result }}
+          R_E2E: ${{ needs.e2e.result }}
+          R_CONCURRENCY: ${{ needs.concurrency.result }}
+        run: |
+          fail=0
+          [ "$R_SCOPE" = success ] || { echo "::error::scope: $R_SCOPE"; fail=1; }
+          check() { # check <nome> <esperado> <resultado>
+            if [ "$3" = failure ] || [ "$3" = cancelled ]; then echo "::error::$1: $3"; fail=1
+            elif [ "$2" = true ] && [ "$3" != success ]; then echo "::error::$1 era obrigatório e terminou como '$3'"; fail=1
+            else echo "$1: $3"; fi
+          }
+          check fast "$EXPECT_FAST" "$R_FAST"
+          check deno "$EXPECT_DENO" "$R_DENO"
+          check db "$EXPECT_DB" "$R_DB"
+          check e2e "$EXPECT_E2E" "$R_E2E"
+          check concurrency "$EXPECT_CONCURRENCY" "$R_CONCURRENCY"
+          exit "$fail"
