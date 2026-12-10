@@ -33,6 +33,10 @@ on:
         description: "Comando opcional antes do e2e (variáveis de ambiente)."
         type: string
         default: ""
+      tree_checks_command:
+        description: "Comando opcional de checagens que só leem a árvore (grep, sem banco). Roda no job fast, antes do Vitest. Vazio = desligado."
+        type: string
+        default: ""
       pr_test_script:
         description: "Script do repositório que roda os testes de PR (recebe CHANGED_FILE e FULL_SUITE). Vazio = lógica padrão."
         type: string
@@ -116,6 +120,11 @@ jobs:
           fetch-depth: 0
       - name: Instalar dependências
         run: bun install --frozen-lockfile --prefer-offline
+      - name: Checagens de árvore
+        if: inputs.tree_checks_command != ''
+        env:
+          TREE_CHECKS_COMMAND: ${{ inputs.tree_checks_command }}
+        run: bash -c "$TREE_CHECKS_COMMAND"
       - name: Typecheck incremental
         run: |
           SLUG=$(basename "$GITHUB_REPOSITORY" | tr -cd 'a-zA-Z0-9_-')
