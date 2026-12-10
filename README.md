@@ -39,6 +39,13 @@ O check obrigatório de merge é `ci / ci-ok`. Para trocar a versão, abra um PR
 - Um achado crítico reprova o `ci-ok`. Se a IA não responde, o `ci-ok` passa com aviso.
 - O diff enviado tem limite de 60.000 caracteres.
 
+## Scan de segurança semanal (`security-scan.yml`)
+
+- Roda o Strix no `ci-db`, uma vez por semana, de madrugada. Não bloqueia merge.
+- Se achar problema na severidade de `fail_on` ou maior, abre uma issue `security-scan` no repositório.
+- A chave do LLM fica em `/etc/colmeia-ci/strix.env` (só o usuário `ci-db` lê). O teto de gasto vem de `max_budget_usd`.
+- O caller precisa de `permissions: contents: read` e `issues: write`.
+
 ## Scripts de instalação
 
 Rode cada script no servidor indicado. Os scripts pedem os tokens sem mostrar o que você digita. Nunca cole token no chat.
@@ -47,6 +54,7 @@ Rode cada script no servidor indicado. Os scripts pedem os tokens sem mostrar o 
 | --- | --- |
 | `infra/ci-server/setup-ci-server.sh` | Integrator |
 | `infra/ci-server/install-probe.sh` | Integrator (sonda de leitura para o monitor) |
+| `infra/ci-server/setup-strix.sh` | Integrator (scan de segurança semanal) |
 | `infra/ci-light/setup-ci-light.sh` | CLM-OCI-SRV01 |
 | `infra/monitor/setup-monitor.sh` | CLM-OCI-SRV00 |
 
