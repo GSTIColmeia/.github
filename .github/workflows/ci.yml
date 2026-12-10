@@ -181,7 +181,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4.2.2
       - name: Subir Postgres com cache de migrations
-        uses: GSTIColmeia/.github/actions/supabase-db-cache@4cd406e5b403365c6ad9e7b743eac8b367d9b2c0
+        uses: GSTIColmeia/.github/actions/supabase-db-cache@cab5ae95f3892b472e7dcf1853845c0d35c192f2
         with:
           mode: db
           with_template: "true"
@@ -205,7 +205,7 @@ jobs:
         run: bun install --frozen-lockfile --prefer-offline
       - name: Subir stack Supabase enxuta com cache
         if: hashFiles('supabase/config.toml') != ''
-        uses: GSTIColmeia/.github/actions/supabase-db-cache@4cd406e5b403365c6ad9e7b743eac8b367d9b2c0
+        uses: GSTIColmeia/.github/actions/supabase-db-cache@cab5ae95f3892b472e7dcf1853845c0d35c192f2
         with:
           mode: stack
       - name: Preparar variáveis do e2e
