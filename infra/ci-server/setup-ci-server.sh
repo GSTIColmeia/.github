@@ -2,7 +2,7 @@
 # setup-ci-server.sh — prepara o servidor da Integrator para a CI self-hosted da org GSTIColmeia.
 # Cria 2 runners (ci-fast e ci-db), instala as ferramentas com versão fixa e define limites de memória.
 # Uso:   sudo bash setup-ci-server.sh            (instala; pede os tokens sem mostrar o que é digitado)
-#        sudo bash setup-ci-server.sh --selftest (confere limites e testa um container de 4 GB)
+#        sudo bash setup-ci-server.sh --selftest (confere limites e testa um container de 6 GB)
 # Pode rodar de novo: o que já existe é mantido.
 set -euo pipefail
 
@@ -12,8 +12,9 @@ DOCKER_MODE="${COLMEIA_DOCKER_MODE:-rootless}"   # rootless | system (plano B se
 TOOLS_DIR=/opt/colmeia-tools
 CONF_DIR=/etc/colmeia-ci
 VERSIONS_FILE="$CONF_DIR/versions.env"
-# usuário:limite de memória:usa docker
-RUNNERS=("ci-fast:4G:no" "ci-db:3G:yes")
+# usuário:limite de memória:limite de swap:usa docker
+# ci-db tem 1 GB de swap: o scan semanal do Strix (Docker + sandbox) bateu em 3 GB e foi morto pelo OOM killer.
+RUNNERS=("ci-fast:4G:0:no" "ci-db:4G:1G:yes")
 
 log() { printf '\n==> %s\n' "$*"; }
 die() { printf 'ERRO: %s\n' "$*" >&2; exit 1; }
@@ -37,23 +38,23 @@ as_user() { # as_user <usuário> <comando...> — roda com o systemd de usuário
 selftest() {
   local ok=1
   for r in "${RUNNERS[@]}"; do
-    IFS=: read -r u mem docker <<<"$r"
+    IFS=: read -r u mem swap docker <<<"$r"
     local id; id="$(uid_of "$u")"
     local got; got="$(systemctl show "user-$id.slice" -p MemoryMax --value)"
-    echo "$u: MemoryMax do slice = $got (esperado $mem)"
+    echo "$u: MemoryMax do slice = $got (esperado $mem; swap máximo esperado $swap)"
     systemctl is-active --quiet "user@$id.service" || { echo "  user@$id não está ativo"; ok=0; }
     as_user "$u" systemctl --user is-active "colmeia-runner.service" || ok=0
   done
-  echo "Teste de memória: um container do ci-db tenta usar 4 GB (o limite de 3 GB deve pará-lo)..."
+  echo "Teste de memória: um container do ci-db tenta usar 6 GB (o limite de 4 GB mais 1 GB de swap deve pará-lo)..."
   local out code=0 dh=()
   [ "$DOCKER_MODE" = rootless ] && dh=(DOCKER_HOST="unix:///run/user/$(uid_of ci-db)/docker.sock")
   # shellcheck disable=SC2016
-  out="$(as_user ci-db env "${dh[@]}" docker run --rm alpine sh -c 'a=$(head -c 4000000000 /dev/zero | tr "\0" a); echo ALOCOU' 2>&1)" || code=$?
+  out="$(as_user ci-db env "${dh[@]}" docker run --rm alpine sh -c 'a=$(head -c 6000000000 /dev/zero | tr "\0" a); echo ALOCOU' 2>&1)" || code=$?
   echo "  código de saída: $code"
   if [ "$code" -ne 0 ] && ! grep -q ALOCOU <<<"$out"; then
     echo "  OK: o container foi parado pelo limite."
   else
-    echo "  FALHOU: o container usou 4 GB sem ser parado. Use COLMEIA_DOCKER_MODE=system e monitore o OOM."; ok=0
+    echo "  FALHOU: o container usou 6 GB sem ser parado. Use COLMEIA_DOCKER_MODE=system e monitore o OOM."; ok=0
   fi
   if [ "$ok" -eq 1 ]; then echo "SELFTEST OK"; else echo "SELFTEST COM FALHA"; exit 1; fi
   exit 0
@@ -157,7 +158,7 @@ read_secret() { local v; read -rsp "$1: " v </dev/tty; echo >&2; printf '%s' "$v
 reg_url_name="$(hostname -s)"
 
 for r in "${RUNNERS[@]}"; do
-  IFS=: read -r u mem docker <<<"$r"
+  IFS=: read -r u mem swap docker <<<"$r"
   log "Usuário e limites: $u (memória $mem, docker=$docker)"
   id "$u" >/dev/null 2>&1 || useradd -m -s /bin/bash "$u"
   grep -q "^$u:" /etc/subuid || usermod --add-subuids 200000-265535 --add-subgids 200000-265535 "$u"
@@ -165,9 +166,10 @@ for r in "${RUNNERS[@]}"; do
   id_="$(uid_of "$u")"
   systemctl start "user@$id_.service"
   # Limite no slice do usuário: vale para o runner, os jobs e (no modo rootless) os containers.
-  # MemorySwapMax=0 faz o limite ser rígido; sem isso o job vazaria para a swap em vez de ser parado.
+  # MemorySwapMax limita o uso da swap por usuário. 0 deixa o limite rígido (o job morre ao bater no teto);
+  # um valor pequeno (ci-db) deixa o job ficar lento em vez de morrer.
   mkdir -p "/etc/systemd/system/user-$id_.slice.d"
-  printf '[Slice]\nMemoryMax=%s\nMemorySwapMax=0\n' "$mem" > "/etc/systemd/system/user-$id_.slice.d/50-colmeia.conf"
+  printf '[Slice]\nMemoryMax=%s\nMemorySwapMax=%s\n' "$mem" "$swap" > "/etc/systemd/system/user-$id_.slice.d/50-colmeia.conf"
   systemctl daemon-reload
 
   # Docker rootless só no ci-db
