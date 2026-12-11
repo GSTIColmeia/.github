@@ -17,9 +17,17 @@ on:
         type: string
         default: "high"
       max_budget_usd:
-        description: "Teto de gasto com o LLM nesta execução, em dólares."
+        description: "Teto de gasto com o LLM nesta execução, em dólares. O 9Router não informa preço, então o limite real é o da chave."
         type: string
         default: "5"
+      model:
+        description: "Modelo no 9Router, sem o prefixo openai/. O semanal usa o flash (rápido e provado). Para um scan profundo, use ocg/glm-5.3 com timeout_minutes 80."
+        type: string
+        default: "ocg/glm-5.3-flash"
+      timeout_minutes:
+        description: "Tempo máximo do scan, de 10 a 80. Passado esse tempo, o scan para e o relatório fica parcial."
+        type: string
+        default: "50"
 
 permissions:
   contents: read
@@ -46,24 +54,29 @@ jobs:
           SCAN_MODE: ${{ inputs.scan_mode }}
           FAIL_ON: ${{ inputs.fail_on }}
           MAX_BUDGET: ${{ inputs.max_budget_usd }}
+          MODEL: ${{ inputs.model }}
+          TIMEOUT_MIN: ${{ inputs.timeout_minutes }}
         run: |
           set -uo pipefail
           [[ "$SCAN_MODE" =~ ^(quick|standard|deep)$ ]] || { echo "::error::scan_mode inválido"; exit 1; }
           [[ "$FAIL_ON" =~ ^(low|medium|high|critical)$ ]] || { echo "::error::fail_on inválido"; exit 1; }
           [[ "$MAX_BUDGET" =~ ^[0-9]+(\.[0-9]+)?$ ]] || { echo "::error::max_budget_usd inválido"; exit 1; }
+          [[ "$MODEL" =~ ^[A-Za-z0-9._/:-]+$ ]] || { echo "::error::model inválido"; exit 1; }
+          [[ "$TIMEOUT_MIN" =~ ^[0-9]+$ ]] && [ "$TIMEOUT_MIN" -ge 10 ] && [ "$TIMEOUT_MIN" -le 80 ] || { echo "::error::timeout_minutes tem que ficar entre 10 e 80"; exit 1; }
           work="$RUNNER_TEMP/strix"; mkdir -p "$work/run"
           cp -a "$GITHUB_WORKSPACE" "$work/target"
           set -a; . /etc/colmeia-ci/strix.env; set +a   # STRIX_LLM, LLM_API_KEY e, se houver, LLM_API_BASE
+          export STRIX_LLM="openai/$MODEL"   # o modelo da execução vale mais do que o do strix.env
           export PATH="$HOME/.local/bin:$PATH"
           strix --version
           cd "$work/run"
           code=0
           # O 9Router não informa preço, então --max-budget não consegue parar o scan. O limite real é o tempo
           # (timeout) e o teto de gasto da chave no 9Router.
-          timeout 50m strix -n -t "$work/target" --scan-mode "$SCAN_MODE" --fail-on "$FAIL_ON" --max-budget "$MAX_BUDGET" || code=$?
+          timeout "${TIMEOUT_MIN}m" strix -n -t "$work/target" --scan-mode "$SCAN_MODE" --fail-on "$FAIL_ON" --max-budget "$MAX_BUDGET" || code=$?
           echo "exit_code=$code" >> "$GITHUB_OUTPUT"
           # 0 = sem achados; 2 = achados; 124 = estourou o tempo (o relatório parcial vale); 1 = erro do Strix.
-          if [ "$code" = 124 ]; then echo "::warning::O Strix passou de 50 minutos e foi parado. O relatório é parcial."; code=0; fi
+          if [ "$code" = 124 ]; then echo "::warning::O Strix passou de ${TIMEOUT_MIN} minutos e foi parado. O relatório é parcial."; code=0; fi
           [ "$code" = 0 ] || [ "$code" = 2 ] || { echo "::error::Strix terminou com erro (código $code)."; exit 1; }
 
       - name: Devolver os arquivos ao usuário do runner
