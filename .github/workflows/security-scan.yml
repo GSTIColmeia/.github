@@ -21,9 +21,9 @@ on:
         type: string
         default: "5"
       model:
-        description: "Modelo no 9Router, sem o prefixo openai/. O semanal usa o flash (rápido e provado). Para um scan profundo, use ocg/glm-5.3 com timeout_minutes 80."
+        description: "Modelo no 9Router, sem o prefixo openai/. O padrão é o pool AI-Strix, que troca de provedor sozinho quando a cota de um acaba."
         type: string
-        default: "ocg/glm-5.3-flash"
+        default: "AI-Strix"
       timeout_minutes:
         description: "Tempo máximo do scan, de 10 a 80. Passado esse tempo, o scan para e o relatório fica parcial."
         type: string
