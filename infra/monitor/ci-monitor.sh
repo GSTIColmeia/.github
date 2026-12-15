@@ -41,6 +41,7 @@ if ! jq -e 'type=="array"' >/dev/null 2>&1 <<<"$OPEN_JSON"; then
   log "ERRO: não consegui listar as issues de alerta: $(jq -r '.message? // "resposta inválida"' <<<"$OPEN_JSON")"; exit 1
 fi
 issue_number() { jq -r --arg k "<!-- ci-alert:$1 -->" '[.[]|select(.body!=null and (.body|contains($k)))][0].number // empty' <<<"$OPEN_JSON"; }
+issue_body() { jq -r --arg k "<!-- ci-alert:$1 -->" '[.[]|select(.body!=null and (.body|contains($k)))][0].body // empty' <<<"$OPEN_JSON"; }
 
 alert_open() { # alert_open <chave> <título> <detalhe>
   local key="$1" title="$2" detail="$3" n body
@@ -57,6 +58,25 @@ alert_close() { # alert_close <chave>
   api POST "/repos/$ALERT_REPO/issues/$n/comments" "$(jq -n '{body:"Voltou ao normal. O monitor fechou este alerta."}')" >/dev/null
   api PATCH "/repos/$ALERT_REPO/issues/$n" '{"state":"closed","state_reason":"completed"}' >/dev/null
   log "ALERTA fechado: $1"
+}
+alert_detail_from_body() { # alert_detail_from_body <corpo> <chave> — tira título, marcador e a linha de data
+  awk -v k="<!-- ci-alert:$2 -->" 'NR == 1 { next } $0 == k { exit } { print }' <<<"$1" \
+    | sed '1{/^$/d;}' | sed '${/^$/d;}'
+}
+alert_sync() { # alert_sync <chave> <título> <detalhe> — abre ou atualiza a issue do alerta
+  local key="$1" title="$2" detail="$3" n body current_detail
+  body="$(printf '%s\n\n%s\n\n<!-- ci-alert:%s -->\nAberto pelo monitor em %s. Fecha sozinho quando o problema acabar.' "$title" "$detail" "$key" "$(date -Is)")"
+  n="$(issue_number "$key")"
+  if [ -z "$n" ]; then
+    api POST "/repos/$ALERT_REPO/issues" "$(jq -n --arg t "[ci-alert] $title" --arg b "$body" '{title:$t,body:$b,labels:["ci-alert"]}')" >/dev/null
+    log "ALERTA aberto: $key"
+  else
+    current_detail="$(alert_detail_from_body "$(issue_body "$key")" "$key")"
+    if [ "$current_detail" != "$detail" ]; then
+      api PATCH "/repos/$ALERT_REPO/issues/$n" "$(jq -n --arg b "$body" '{body:$b}')" >/dev/null
+      log "ALERTA atualizado: $key"
+    fi
+  fi
 }
 # A condição precisa durar N minutos: guarda o instante em que começou.
 since_file() { echo "$STATE_DIR/since-$1"; }
@@ -157,6 +177,69 @@ else
   log "AVISO: relatório de cobrança indisponível ($(jq -r '.message? // "?"' <<<"$bill")). Alerta de minutos hospedados desligado."
 fi
 
+# ---------------------------------------------------------------- 6. pendências do dono (etiquetas)
+# Os 5 repositórios de código de $REPOS (o .github fica fora).
+PENDING_REPOS=""
+for repo in $REPOS; do [ "$repo" = ".github" ] || PENDING_REPOS+="$repo "; done
+PENDING_ITEMS=""
+for repo in $PENDING_REPOS; do
+  j="$(api GET "/repos/$ORG/$repo/issues?labels=nivel-2-dono&state=open&per_page=100")"
+  rows="$(jq -r --arg repo "$repo" '.[]? | select(.pull_request != null) | ["nivel-2-dono", $repo, (.number|tostring), .title, .html_url, .updated_at] | @tsv' <<<"$j" 2>/dev/null || true)"
+  [ -n "$rows" ] && PENDING_ITEMS+="$rows"$'\n'
+  j="$(api GET "/repos/$ORG/$repo/issues?labels=migration-retida&state=all&per_page=100")"
+  rows="$(jq -r --arg repo "$repo" '.[]? | select(.pull_request != null) | select(.state == "open" or ((.pull_request.merged_at // "") != "")) | ["migration-retida", $repo, (.number|tostring), .title, .html_url, .updated_at] | @tsv' <<<"$j" 2>/dev/null || true)"
+  [ -n "$rows" ] && PENDING_ITEMS+="$rows"$'\n'
+  j="$(api GET "/repos/$ORG/$repo/issues?labels=security-scan&state=open&per_page=100")"
+  rows="$(jq -r --arg repo "$repo" '.[]? | select(.pull_request == null) | ["security-scan", $repo, (.number|tostring), .title, .html_url, .updated_at] | @tsv' <<<"$j" 2>/dev/null || true)"
+  [ -n "$rows" ] && PENDING_ITEMS+="$rows"$'\n'
+done
+
+pending_md() { # pending_md [alert|all]: alert filtra 24h (20 dias para security-scan)
+  local mode="${1:-all}" pair kind heading k repo num title url updated ts age_sec age found
+  for pair in "nivel-2-dono|PRs abertos com etiqueta nivel-2-dono" "migration-retida|PRs com etiqueta migration-retida (abertos ou mesclados)" "security-scan|Issues abertas com etiqueta security-scan"; do
+    kind="${pair%%|*}"; heading="${pair#*|}"
+    printf '### %s\n' "$heading"
+    found=0
+    while IFS=$'\t' read -r k repo num title url updated; do
+      [ "$k" = "$kind" ] || continue
+      ts="$(iso_to_epoch "$updated")"
+      age_sec=$(( NOW - ts ))
+      if [ "$mode" = alert ]; then
+        if [ "$k" = "security-scan" ]; then
+          [ "$age_sec" -gt 1728000 ] || continue
+        else
+          [ "$age_sec" -gt 86400 ] || continue
+        fi
+      fi
+      found=1
+      age=$(( age_sec / 3600 ))
+      printf -- '- [%s#%s — %s](%s) — %sh\n' "$repo" "$num" "$title" "$url" "$age"
+    done <<< "$PENDING_ITEMS"
+    [ "$found" = 1 ] || printf -- '- nenhum\n'
+  done
+}
+
+PENDING_DETAIL="$(pending_md all)"
+ALERT_DETAIL="$(pending_md alert)"
+PENDING_OLD=0
+if [ -n "$PENDING_ITEMS" ]; then
+  while IFS=$'\t' read -r kind repo num title url updated; do
+    [ -n "$updated" ] || continue
+    ts="$(iso_to_epoch "$updated")"
+    age_sec=$(( NOW - ts ))
+    if [ "$kind" = "security-scan" ]; then
+      [ "$age_sec" -gt 1728000 ] && PENDING_OLD=1
+    else
+      [ "$age_sec" -gt 86400 ] && PENDING_OLD=1
+    fi
+  done <<< "$PENDING_ITEMS"
+fi
+if [ "$PENDING_OLD" = 1 ]; then
+  alert_sync "pendencias-dono" "Pendências do dono" "$ALERT_DETAIL"
+elif [ -z "$PENDING_ITEMS" ]; then
+  alert_close "pendencias-dono"
+fi
+
 # ---------------------------------------------------------------- relatório semanal (segunda, 09h de São Paulo)
 if [ "$(TZ=America/Sao_Paulo date +%u%H)" = "109" ] && [ "$(cat "$STATE_DIR/last-report" 2>/dev/null)" != "$(TZ=America/Sao_Paulo date +%F)" ]; then
   since="$(date -u -d '7 days ago' +%F)"
@@ -165,9 +248,10 @@ if [ "$(TZ=America/Sao_Paulo date +%u%H)" = "109" ] && [ "$(cat "$STATE_DIR/last
     c() { api GET "/repos/$ORG/$repo/actions/runs?status=$1&created=%3E%3D$since&per_page=1" | jq -r '.total_count // "?"'; }
     rows+="| $repo | $(c success) | $(c failure) | $(c cancelled) |\n"
   done
-  body="$(printf 'Resumo dos últimos 7 dias (desde %s).\n\n%b\nRunners: %s\n\nAlertas ainda abertos: %s' "$since" "$rows" \
+  body="$(printf 'Resumo dos últimos 7 dias (desde %s).\n\n%b\nRunners: %s\n\nAlertas ainda abertos: %s\n\nPendências do dono:\n\n%s' "$since" "$rows" \
     "$(jq -r '[.runners[]?|"\(.name)=\(.status)"]|join(", ")' <<<"$RUNNERS")" \
-    "$(jq 'length' <<<"$OPEN_JSON")")"
+    "$(jq 'length' <<<"$OPEN_JSON")" \
+    "$PENDING_DETAIL")"
   api POST "/repos/$ALERT_REPO/issues" "$(jq -n --arg t "[ci-report] Semana de $since" --arg b "$body" '{title:$t,body:$b,labels:["ci-report"]}')" >/dev/null
   TZ=America/Sao_Paulo date +%F > "$STATE_DIR/last-report"
   log "Relatório semanal aberto."
