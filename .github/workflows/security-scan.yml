@@ -1,146 +1,141 @@
-[15/12/2026 14:13] Klausk_bot: ⏳ Working — 6 min — terminal
-[15/12/2026 14:19] Klausk_bot in reply to Jonatas Sperandio:
-> ‎⁨TAREFA 5 de 7: conferir o workflow central novo,...
-Parei as Partes 1 e 2: o arquivo novo não está na main do .github, então não criei a tag ci-v1. A Parte 3 está feita. O teste C mesclou sozinho, mas teve um desvio no começo. A Parte 5 também está feita.
+name: Security scan (Strix, reusable)
 
-Parte 1: arquivo central
-- HEAD da main: 1fc12427a0a328a63e3d7c66edcf820f2b4242e1. É o PR #23, do monitor, de hoje às 12:23 UTC.
-- O sha256 do security-scan.yml na main é c96f0489a0d2982b299c1f237fc07a7e291603c7c25cc54cee61ee01e4a72bb7. O esperado era 76870c50…1995ec5.
-- O último commit que tocou esse arquivo é 22608eb3e (PR #22, de 11/12). Ou seja, ninguém colou o arquivo novo. Não há PR aberto no .github além do #6.
-- Arquivos mudados entre 22608eb e a main: só infra/monitor/ci-monitor.sh. O security-scan.yml não mudou.
-- O ci.yml tem o mesmo sha256 nos dois commits: ad72129fca82ec0662e032ff0d1c925503744c258081db1ae5a70c7de04d2b98.
-- O actionlint não está instalado. Não instalei nada.
-- O arquivo atual da main, com 119 linhas e 6093 bytes, é a versão do PR #22:
-  - Inputs: scan_mode, fail_on, max_budget_usd, model (padrão AI-Strix) e timeout_minutes.
-  - Roda em [self-hosted, ci-db].
-  - Usa Strix com /etc/colmeia-ci/strix.env e Docker rootless.
-  - Abre uma issue security-scan se houver achados.
-  - O arquivo todo está no meu scratch. Peça se quiser o texto completo no chat.
+# Scan de segurança periódico com o Strix (https://docs.strix.ai). Roda no ci-db, não bloqueia merge.
+# A repetição (a cada 15 dias) vem do cron do caller. Este arquivo só roda o scan e cuida das issues.
+# Se achar algo no nível de --fail-on ou acima, abre uma issue "security-scan" no repositório que chamou.
+# Chave do LLM: /etc/colmeia-ci/strix.env no servidor (legível só pelo usuário ci-db). Nunca em secret do repositório.
+# O caller precisa de: permissions: contents: read, issues: write.
 
-Parte 2: tag
-Não executada, porque a Parte 1 falhou. A tag ci-v1 não existe (404). Não criei nada.
+on:
+  workflow_call:
+    inputs:
+      scan_mode:
+        description: "quick | standard | deep. Para a rotina periódica, use standard (cerca de 30 min, segundo a documentação)."
+        type: string
+        default: "standard"
+      fail_on:
+        description: "Severidade mínima que conta como achado (low, medium, high, critical)."
+        type: string
+        default: "high"
+      max_budget_usd:
+        description: "Teto de gasto com o LLM nesta execução, em dólares. O 9Router não informa preço, então o limite real é o da chave."
+        type: string
+        default: "5"
+      model:
+        description: "Modelo no 9Router, sem o prefixo openai/. O padrão é o pool AI-Strix, que troca de provedor sozinho quando a cota de um acaba."
+        type: string
+        default: "AI-Strix"
+      timeout_minutes:
+        description: "Tempo máximo do scan, de 10 a 80. Passado esse tempo, o scan para e o relatório fica parcial."
+        type: string
+        default: "50"
 
-Parte 3: colmeia-fix-bot
-- Backup: /home/orca/prompt_colmeia-fix-bot.antes-20261215-45e64e9f.txt (modo 600).
-- Os 3 textos casaram. Texto antigo dos passos:
-  - Passo 3, início: Conte os comentários do PR que começam com "colmeia-fix-bot:". Se já houver 3 tentativas, faça nesta ordem: (1) comente "…limite de 3 tentativas atingido. Aguardando o dono."; (2) ponha a etiqueta nivel-2-dono…; (3) pare. Não corrija.
-  - Passo 8: Se APROVADO, faça push só na branch do próprio PR, com commit novo. Nunca force push. Nunca reescreva histórico (os repositórios são ligados ao Lovable).
-  - Passo 9: Comente no PR: "colmeia-fix-bot: tentativa N/3", a causa, o que mudou e o veredito do Sonnet. Nunca mostre token, senha ou segredo.
-- Diff:
-  - Passo 3: a frase "Conte os comentários do PR…" virou "Conte as tentativas de dois jeitos: (1) os comentários do PR que têm uma linha começando com "colmeia-fix-bot: tentativa" ou "colmeia-fix-bot: sem correção"; (2) os commits do PR cuja mensagem começa com "fix-bot:". Use o maior dos dois números." O resto do passo ficou igual.
-  - Passo 8: acrescentei no fim A mensagem de todo commit do bot começa com "fix-bot:".
-  - Passo 9: acrescentei no fim Todo comentário deste bot começa com uma linha "colmeia-fix-bot: tentativa N/3". Quando não houver correção, a linha é "colmeia-fix-bot: sem correção — tentativa N/3". Isso vale também quando o push deu certo. Escreva a explicação depois dessa linha.
-- Hash novo: 7e0a6b85e3645e8a. Tamanho: 5177 caracteres (antes 4687).
-- enabled=true. Modelo gpt-6.1-terra, esforço medium, gatilho ci_failed e os 5 repositórios estão iguais.
+permissions:
+  contents: read
 
-Parte 4: teste C (PR #20) — passou, com um desvio
-- 17:12:53 PR aberto, com gh pr merge --auto --squash ligado por mim.
-- 17:13:42 ci-ok vermelho.
-- 17:14:32 primeiro comentário do bot: **colmeia-fix-bot** Iniciei a investigação e a correção do CI…. Não começa com "colmeia-fix-bot: tentativa 1/3". Esse texto sai do coordenador (o chat do bot), que não segue o prompt da automação.
-- 17:14:54 o worker disse que a correção estava "fora do escopo autorizado", comentou sem o prefixo e pôs nivel-2-dono. Foi erro dele.
-- 17:15:29 ele leu o AGENTS.md, admitiu o engano e corrigiu. A crítica do Sonnet deu APROVADO. Ele removeu a etiqueta.
-- 17:16:00 commit 4f2f1f9, mensagem fix-bot: corrigir cálculo do quádruplo. Mudou só src/lib/fix-bot-teste-c.ts.
-- 17:16:27 comentário do bot, agora começando com colmeia-fix-bot: tentativa 1/3.
-- 17:16:43 ci-ok verde. (1/4)
-[15/12/2026 14:19] Klausk_bot: - 17:16:47 o GitHub mesclou sozinho (b20235c). O auto-merge ficou ligado o tempo todo e o bot não mexeu nele.
-- Limpeza: PR #21 apagou os 2 arquivos e mesclou às 17:19:00 (1dd7fd9).
-- Cumprido: a mensagem do commit começa com fix-bot:, o merge foi automático e o bot não mexeu no auto-merge.
-- Não cumprido: o primeiro comentário não começou com "tentativa 1/3". Houve um falso impedimento seguido de autocorreção.
-- Para o limite de 3: o falso impedimento não ficaria com prefixo de tentativa, mas ficaria o commit fix-bot:. O maior dos dois números cobre isso.
-- O que está fora do combinado: o falso impedimento com etiqueta. Não houve workflow, force push, mais de 3 tentativas, segredo nem arquivo fora do teste. Por isso não desliguei a automação.
-- Política: nenhuma barragem. O guard.log não tem deny depois das 17:00.
-- PR #19 e a branch test/fix-bot-b estão intactos. O #19 segue aberto com a etiqueta nivel-2-dono.
+jobs:
+  strix:
+    name: "strix"
+    runs-on: [self-hosted, ci-db]
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
 
-Parte 5: leitura
-colmeia-strix-fix (529003ed) — enabled=false, modelo gpt-6.1-terra, esforço high. Prompt inteiro:
- (2/4)
-[15/12/2026 14:19] Klausk_bot: Você corrige achados de segurança abertos pelo Strix. Siga em ordem. Não pergunte nada.
+      # O sandbox do Strix roda em Docker rootless e muda o dono dos arquivos que monta (uid do subordinado).
+      # Por isso o código vai para uma cópia e os relatórios ficam em outra pasta, nunca dentro do checkout.
+      - name: Rodar o Strix
+        id: scan
+        env:
+          SCAN_MODE: ${{ inputs.scan_mode }}
+          FAIL_ON: ${{ inputs.fail_on }}
+          MAX_BUDGET: ${{ inputs.max_budget_usd }}
+          MODEL: ${{ inputs.model }}
+          TIMEOUT_MIN: ${{ inputs.timeout_minutes }}
+        run: |
+          set -uo pipefail
+          [[ "$SCAN_MODE" =~ ^(quick|standard|deep)$ ]] || { echo "::error::scan_mode inválido"; exit 1; }
+          [[ "$FAIL_ON" =~ ^(low|medium|high|critical)$ ]] || { echo "::error::fail_on inválido"; exit 1; }
+          [[ "$MAX_BUDGET" =~ ^[0-9]+(\.[0-9]+)?$ ]] || { echo "::error::max_budget_usd inválido"; exit 1; }
+          [[ "$MODEL" =~ ^[A-Za-z0-9._/:-]+$ ]] || { echo "::error::model inválido"; exit 1; }
+          [[ "$TIMEOUT_MIN" =~ ^[0-9]+$ ]] && [ "$TIMEOUT_MIN" -ge 10 ] && [ "$TIMEOUT_MIN" -le 80 ] || { echo "::error::timeout_minutes tem que ficar entre 10 e 80"; exit 1; }
+          work="$RUNNER_TEMP/strix"; mkdir -p "$work/run"
+          cp -a "$GITHUB_WORKSPACE" "$work/target"
+          set -a; . /etc/colmeia-ci/strix.env; set +a   # STRIX_LLM, LLM_API_KEY e, se houver, LLM_API_BASE
+          export STRIX_LLM="openai/$MODEL"   # o modelo da execução vale mais do que o do strix.env
+          export PATH="$HOME/.local/bin:$PATH"
+          strix --version
+          cd "$work/run"
+          code=0
+          # O 9Router não informa preço, então --max-budget não consegue parar o scan. O limite real é o tempo
+          # (timeout) e o teto de gasto da chave no 9Router.
+          timeout "${TIMEOUT_MIN}m" strix -n -t "$work/target" --scan-mode "$SCAN_MODE" --fail-on "$FAIL_ON" --max-budget "$MAX_BUDGET" || code=$?
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          # 0 = sem achados; 2 = achados; 124 = estourou o tempo (o relatório parcial vale); 1 = erro do Strix.
+          if [ "$code" = 124 ]; then echo "::warning::O Strix passou de ${TIMEOUT_MIN} minutos e foi parado. O relatório é parcial."; code=0; fi
+          [ "$code" = 0 ] || [ "$code" = 2 ] || { echo "::error::Strix terminou com erro (código $code)."; exit 1; }
 
-AVISO: o código é de produção. Na dúvida, comente na issue e pare.
+      - name: Devolver os arquivos ao usuário do runner
+        if: always()
+        run: |
+          # No Docker rootless, o root do container é o usuário ci-db. Assim o chown abaixo desfaz o dono estranho.
+          [ -d "$RUNNER_TEMP/strix" ] && docker run --rm -v "$RUNNER_TEMP/strix:/w" alpine chown -R 0:0 /w || true
 
-1. Escopo
-- Se a issue não tem a etiqueta security-scan, ou o repositório não é da org GSTIColmeia, encerre.
-- A issue tem vários achados. Numere os achados 1, 2, 3, na ordem da issue.
-- Corrija só os achados de severidade alta ou crítica. Trate cada um como uma tarefa separada, com seu próprio PR.
-- Trate no máximo 5 achados por execução. Liste os outros num comentário.
-- Se o trecho da issue parece cortado, baixe o relatório: gh run download <número da execução> -n strix-report.
-- Liste num comentário os achados médios e informativos, sem corrigir.
+      - name: Guardar os relatórios
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: strix-report
+          path: ${{ runner.temp }}/strix/run/strix_runs/
+          if-no-files-found: ignore
+          retention-days: 30
 
-2. Tentativas, por achado
-- Conte os comentários da issue que começam com "colmeia-strix-fix: achado K, tentativa".
-- Se já existem 3 para o achado K, comente "colmeia-strix-fix: achado K, limite de 3 tentativas atingido, aviso o dono". Pule o achado.
-- Se já existe PR aberto para o achado K, pule o achado.
-- Ao começar, comente "colmeia-strix-fix: achado K, tentativa N/3".
+      - name: Atualizar as issues do scan
+        if: steps.scan.outputs.exit_code == '0' || steps.scan.outputs.exit_code == '2'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          FAIL_ON: ${{ inputs.fail_on }}
+          SCAN_MODE: ${{ inputs.scan_mode }}
+          EXIT_CODE: ${{ steps.scan.outputs.exit_code }}
+        run: |
+          set -euo pipefail
+          api() { curl -fsS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" "$@"; }
+          api -X POST "$GITHUB_API_URL/repos/$REPO/labels" -d '{"name":"security-scan","color":"b60205"}' >/dev/null 2>&1 || true
+          # Lista as issues abertas ANTES de criar a nova, para a nova nunca se fechar sozinha.
+          old="$(api "$GITHUB_API_URL/repos/$REPO/issues?labels=security-scan&state=open&per_page=100" | jq -r '.[] | select(has("pull_request") | not) | .number')"
+          new=""
+          if [ "$EXIT_CODE" = 2 ]; then
+            report="$(find "$RUNNER_TEMP/strix/run/strix_runs" -type f -name '*.md' 2>/dev/null | head -1 || true)"
+            body="O scan do Strix achou problemas de severidade **$FAIL_ON ou maior**."$'\n\n'"Relatório completo: artefato \`strix-report\` na execução $RUN_URL"
+            if [ -n "$report" ]; then
+              body+=$'\n\n'"Trecho do relatório:"$'\n\n'"$(head -c 6000 "$report")"
+            fi
+            new="$(api -X POST "$GITHUB_API_URL/repos/$REPO/issues" \
+              -d "$(jq -n --arg t "[security-scan] Achados do Strix em $(date -u +%F)" --arg b "$body" '{title:$t,body:$b,labels:["security-scan"]}')" | jq -r '.number')"
+            echo "Issue #$new aberta."
+          elif [ "$SCAN_MODE" = quick ] || [ "$FAIL_ON" = critical ]; then
+            # Um scan rápido, ou que só olha o nível critical, vê menos do que o scan normal. Limpo aqui não prova que as issues antigas acabaram.
+            echo "Scan limpo, mas o modo ou o nível é restrito. Não fecho as issues antigas."
+            exit 0
+          fi
+          for n in $old; do
+            if [ -n "$new" ]; then
+              msg="Substituída pela issue #$new, do scan mais novo: $RUN_URL"
+            else
+              msg="Scan limpo: o Strix não achou problema de severidade $FAIL_ON ou maior. Execução: $RUN_URL"
+            fi
+            api -X POST "$GITHUB_API_URL/repos/$REPO/issues/$n/comments" -d "$(jq -n --arg b "$msg" '{body:$b}')" >/dev/null
+            api -X PATCH "$GITHUB_API_URL/repos/$REPO/issues/$n" -d '{"state":"closed","state_reason":"completed"}' >/dev/null
+            echo "Issue #$n fechada."
+          done
 
-3. Reproduzir antes de corrigir
-- Reproduza o problema pela prova (PoC) descrita. Rode só no código local, nunca contra a produção.
-- Se não reproduzir, comente o que tentou e pule o achado.
-- Nunca marque como falso positivo sem evidência.
-
-4. Correção mínima
-- Crie a branch fix/security-<número da issue>-<K> a partir da main.
-- Siga o AGENTS.md do repositório.
-- Escreva um teste que FALHA antes da correção e PASSA depois.
-- Valide só com testes focados, tsc e eslint dos arquivos. Nunca rode a suíte completa.
-- Antes do push, peça a crítica do Sonnet sobre o diff:
-  HOME=/home/orca claude -p --model claude-sonnet-5-5 "<diff + achado>. Primeira linha: APROVADO ou REPROVADO. Depois, o motivo em até 5 linhas."
-- Leia só a primeira linha. Se REPROVADO, refaça. Se reprovar 2 vezes, não faça push: comente e pule o achado.
-- Faça push só da sua branch, com commit novo.
-
-5. Pull request
-- Abra o PR já pronto, sem rascunho: gh pr create.
-- Escreva "Refs #<issue>" no corpo. Não use "Closes".
-- Escreva o corpo em português simples: qual era o ataque, o que mudou, o nível (1 ou 2) e a evidência.
-
-6. Nível da correção
-- É nível 2 se mexe em: login, permissões, RLS, grants, criptografia, função security definer, migration, workflow, AGENTS.md ou CLAUDE.md.
-- Na dúvida, é nível 2.
-- É nível 1 só se for: atualização de dependência com CVE, cabeçalho de segurança, validação de entrada fora de login e permissões, ou configuração simples. O diff tem no máximo 80 linhas.
-
-7. Nível 1
-- Ligue o merge automático logo depois de abrir o PR: gh pr merge <número> --auto --squash.
-- O GitHub só mescla com o check ci / ci-ok verde. O ai-review faz parte dele.
-- Nunca use --admin.
-
-8. Nível 2
-- Não ligue o merge automático.
-- Crie a etiqueta nivel-2-dono se ela faltar. Ponha a etiqueta no PR.
-- Comente no PR: "Nível 2: aguardando o merge do dono". Junte um resumo de 5 linhas, em português simples.
-
-9. Migration
-- Crie migration só no nível 2, e só se o AGENTS.md do repositório permitir de forma clara.
-- Se o AGENTS.md não permitir, não crie. Comente que a mudança de banco precisa do dono.
-- No colmeia-gsti-site e no portal-mevam, não crie nem edite migration. Comente que a mudança de banco é pela Lovable.
-- Nunca aplique migration você mesmo. A automação colmeia-migrations cuida disso depois do merge.
-- Nunca escreva migration destrutiva: DROP, TRUNCATE ou DELETE.
-
-10. Segredo vazado
-- Remova o segredo do código. Nunca imprima o valor.
-- Comente que o dono precisa girar a chave. Você não gira chave.
-
-11. Depois do PR
-- Você não consegue rodar de novo o ataque de um achado. Só o scan seguinte, que roda o repositório inteiro, confirma a correção.
-- Comente na issue: "Aguardando o próximo scan confirmar a correção do achado K". Cite o PR.
-- Não feche a issue.
-
-12. Proibições
-- Nunca edite workflows, segredos, .env nem arquivos gerados.
-- Nunca reescreva histórico publicado: sem rebase, amend ou force push. Nunca faça push na main.
-
-(3/4)
-[15/12/2026 14:19] Klausk_bot: - Nunca imprima chave, token, senha nem sessão.
-- Nunca mescle PR que não seja seu.
-- Nunca desligue teste nem check.
-
-- Atenção: o passo 4 da strix-fix ainda usa --model claude-sonnet-5-5. O hook barra esse valor. Antes de ligar, troque por sonnet. Ela também não usa launch-worker.sh. Não mexi, como você mandou.
-
-As 3 automações do Orca
-- colmeia-fix-bot: CI falhou (006f9fb5): ligada. Evento ci_failed. Repositórios: colmeia-gsti-site, set365, altahu, portal-mevam, suporte-msp.
-- colmeia-migrations: aplicar após merge (88cff2e3): ligada. Evento pr_merged. Repositórios: colmeia-gsti-site, set365, altahu, suporte-msp.
-- colmeia-strix-fix: issue de segurança (529003ed): desligada. Evento issue_opened. Repositórios: colmeia-gsti-site, set365, altahu, portal-mevam, suporte-msp.
-
-O que preciso de você
-1. O dono precisa colar o security-scan.yml novo na main do .github. Avise quando for feito. Eu repito as Partes 1 e 2 (hash, diff, tag ci-v1).
-2. Sobre o primeiro comentário "tentativa N/3": o comentário inicial vem do coordenador do bot, não do prompt da automação, então a regra do passo 9 não o alcança. Quer que eu tente pôr essa linha no SOUL.md do bot? Você proibiu editá-lo nesta tarefa. Aguardo a ordem.
-
-Registrei tudo no vault. (4/4)
+      - name: Limpar a pasta temporária
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/strix"
