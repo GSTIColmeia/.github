@@ -97,17 +97,20 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
           SENSITIVE_RE: ${{ inputs.sensitive_regex }}
           CONCURRENCY_RE: ${{ inputs.concurrency_paths_regex }}
         run: |
           set -euo pipefail
           out() { echo "$1=$2" >> "$GITHUB_OUTPUT"; }
           all_on() { out docs_only false; out full_suite true; out run_db true; out run_e2e true; out run_concurrency true; }
-          # Fora de PR (push na main, agendado, manual): liga tudo.
-          if [ "$EVENT" != "pull_request" ]; then all_on; exit 0; fi
+          # PR compara com a base; push na main compara com o commit anterior (mesmo recorte do PR).
+          # Agendado ou manual: suíte completa (a noturna roda 1 repositório por hora, pelo cron do caller).
+          case "$EVENT" in pull_request) BASE="$BASE_SHA" ;; push) BASE="$BEFORE_SHA" ;; *) all_on; exit 0 ;; esac
+          case "$BASE" in ""|0000000000000000000000000000000000000000) all_on; exit 0 ;; esac
           CHANGED="$RUNNER_TEMP/changed-files.txt"
           # Sem como classificar o diff: liga tudo (a falha vai para o lado seguro).
-          if ! git diff --name-only "$BASE_SHA"...HEAD > "$CHANGED" 2>/dev/null || [ ! -s "$CHANGED" ]; then all_on; exit 0; fi
+          if ! git diff --name-only "$BASE"...HEAD > "$CHANGED" 2>/dev/null || [ ! -s "$CHANGED" ]; then all_on; exit 0; fi
           cat "$CHANGED"
           DOCS_RE='^(docs/|\.github/ISSUE_TEMPLATE/|(README|CHANGELOG|CONTRIBUTING|LICENSE)[^/]*$)|\.(md|mdx|gitattributes)$'
           if ! grep -Evq "$DOCS_RE" "$CHANGED"; then
@@ -149,14 +152,17 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
           FULL_SUITE: ${{ needs.scope.outputs.full_suite }}
           PR_TEST_SCRIPT: ${{ inputs.pr_test_script }}
         run: |
           set -euo pipefail
           CHANGED="$RUNNER_TEMP/changed-files.txt"
-          if [ "$EVENT" = "pull_request" ]; then git diff --name-only "$BASE_SHA"...HEAD > "$CHANGED"; else : > "$CHANGED"; fi
+          case "$EVENT" in pull_request) BASE="$BASE_SHA" ;; push) BASE="$BEFORE_SHA" ;; *) BASE="" ;; esac
+          if [ -z "$BASE" ] || [ "$BASE" = 0000000000000000000000000000000000000000 ] || ! git diff --name-only "$BASE"...HEAD > "$CHANGED" 2>/dev/null; then BASE=""; : > "$CHANGED"; fi
           export CHANGED_FILE="$CHANGED"
-          if [ "$EVENT" != "pull_request" ]; then bun run test; exit 0; fi
+          # Sem base (agendado, manual ou diff impossível): suíte completa.
+          if [ -z "$BASE" ]; then bun run test; exit 0; fi
           if [ -n "$PR_TEST_SCRIPT" ]; then bash "$PR_TEST_SCRIPT"; exit 0; fi
           if [ "$FULL_SUITE" = "true" ]; then bun run test; exit 0; fi
           mapfile -t FILES < <(grep -E '^src/.*\.(ts|tsx)$' "$CHANGED" || true)
