@@ -2,7 +2,7 @@ name: Security scan (Strix, reusable)
 
 # Scan de segurança periódico com o Strix (https://docs.strix.ai). Roda no ci-db, não bloqueia merge.
 # A repetição (a cada 15 dias) vem do cron do caller. Este arquivo só roda o scan e cuida das issues.
-# Se achar algo no nível de --fail-on ou acima, abre uma issue "security-scan" no repositório que chamou.
+# Abre uma issue "security-scan" por achado de severidade média ou maior, sem duplicar, e fecha a que sumir.
 # Chave do LLM: /etc/colmeia-ci/strix.env no servidor (legível só pelo usuário ci-db). Nunca em secret do repositório.
 # O caller precisa de: permissions: contents: read, issues: write.
 
@@ -96,6 +96,9 @@ jobs:
           retention-days: 30
 
       - name: Atualizar as issues do scan
+        # Uma issue por achado de severidade média ou maior, com impressão digital (tipo de falha + arquivo + CVE).
+        # Achado repetido não duplica; achado que some num scan completo fecha a issue; achado que volta reabre.
+        # Não roda se o scan estourou o tempo (código 124): relatório parcial não abre nem fecha nada.
         if: steps.scan.outputs.exit_code == '0' || steps.scan.outputs.exit_code == '2'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -103,38 +106,135 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           FAIL_ON: ${{ inputs.fail_on }}
           SCAN_MODE: ${{ inputs.scan_mode }}
-          EXIT_CODE: ${{ steps.scan.outputs.exit_code }}
         run: |
-          set -euo pipefail
-          api() { curl -fsS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" "$@"; }
-          api -X POST "$GITHUB_API_URL/repos/$REPO/labels" -d '{"name":"security-scan","color":"b60205"}' >/dev/null 2>&1 || true
-          # Lista as issues abertas ANTES de criar a nova, para a nova nunca se fechar sozinha.
-          old="$(api "$GITHUB_API_URL/repos/$REPO/issues?labels=security-scan&state=open&per_page=100" | jq -r '.[] | select(has("pull_request") | not) | .number')"
-          new=""
-          if [ "$EXIT_CODE" = 2 ]; then
-            report="$(find "$RUNNER_TEMP/strix/run/strix_runs" -type f -name '*.md' 2>/dev/null | head -1 || true)"
-            body="O scan do Strix achou problemas de severidade **$FAIL_ON ou maior**."$'\n\n'"Relatório completo: artefato \`strix-report\` na execução $RUN_URL"
-            if [ -n "$report" ]; then
-              body+=$'\n\n'"Trecho do relatório:"$'\n\n'"$(head -c 6000 "$report")"
-            fi
-            new="$(api -X POST "$GITHUB_API_URL/repos/$REPO/issues" \
-              -d "$(jq -n --arg t "[security-scan] Achados do Strix em $(date -u +%F)" --arg b "$body" '{title:$t,body:$b,labels:["security-scan"]}')" | jq -r '.number')"
-            echo "Issue #$new aberta."
-          elif [ "$SCAN_MODE" = quick ] || [ "$FAIL_ON" = critical ]; then
-            # Um scan rápido, ou que só olha o nível critical, vê menos do que o scan normal. Limpo aqui não prova que as issues antigas acabaram.
-            echo "Scan limpo, mas o modo ou o nível é restrito. Não fecho as issues antigas."
-            exit 0
-          fi
-          for n in $old; do
-            if [ -n "$new" ]; then
-              msg="Substituída pela issue #$new, do scan mais novo: $RUN_URL"
-            else
-              msg="Scan limpo: o Strix não achou problema de severidade $FAIL_ON ou maior. Execução: $RUN_URL"
-            fi
-            api -X POST "$GITHUB_API_URL/repos/$REPO/issues/$n/comments" -d "$(jq -n --arg b "$msg" '{body:$b}')" >/dev/null
-            api -X PATCH "$GITHUB_API_URL/repos/$REPO/issues/$n" -d '{"state":"closed","state_reason":"completed"}' >/dev/null
-            echo "Issue #$n fechada."
-          done
+          curl -fsS -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "$GITHUB_API_URL/repos/$REPO/labels" -d '{"name":"security-scan","color":"b60205"}' >/dev/null 2>&1 || true
+          python3 - <<'PY_ISSUES'
+          import glob, hashlib, json, os, re, sys, urllib.request
+          from datetime import datetime, timezone
+
+          # Uma issue por achado do Strix, com impressão digital para não duplicar.
+          API, REPO, TOKEN = os.environ["GITHUB_API_URL"], os.environ["REPO"], os.environ["GH_TOKEN"]
+          RUN_URL, MODE, FAIL_ON = os.environ["RUN_URL"], os.environ["SCAN_MODE"], os.environ["FAIL_ON"]
+          ROOT = os.environ.get("STRIX_RUNS", os.path.join(os.environ.get("RUNNER_TEMP", "."), "strix/run/strix_runs"))
+          RANK = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
+          MIN_SEV, MAX_NEW = "medium", 10
+          TODAY = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+          LABEL = "security-scan"
+
+
+          def api(method, path, body=None):
+              req = urllib.request.Request(API + path, method=method, data=json.dumps(body).encode() if body is not None else None,
+                                           headers={"Authorization": f"Bearer {TOKEN}", "Accept": "application/vnd.github+json",
+                                                    "X-GitHub-Api-Version": "2022-11-28"})
+              with urllib.request.urlopen(req) as r:
+                  raw = r.read()
+                  return json.loads(raw) if raw else None
+
+
+          def comment(n, text):
+              api("POST", f"/repos/{REPO}/issues/{n}/comments", {"body": text})
+
+
+          def first_file(v):
+              locs = v.get("code_locations") or []
+              if isinstance(locs, list) and locs and isinstance(locs[0], dict) and locs[0].get("file"):
+                  return locs[0]["file"], locs[0].get("start_line"), locs[0].get("end_line")
+              return re.sub(r"\s+", " ", str(v.get("target", ""))).strip().lower()[:120], None, None
+
+
+          def fingerprint(v):
+              f, _, _ = first_file(v)
+              cve = ",".join(sorted(set(re.findall(r"CVE-\d{4}-\d+", v.get("title", "")))))
+              return hashlib.sha256(f"{v.get('cwe', '')}|{f}|{cve}".encode()).hexdigest()[:16]
+
+
+          def redact(s):
+              # LGPD: e-mail e telefone não vão para a issue.
+              s = re.sub(r"[\w.+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}", "[e-mail removido]", s)
+              return re.sub(r"(\+?55\s?)?\(?\b\d{2}\)?\s?9?\d{4}[-\s]?\d{4}\b", "[telefone removido]", s)
+
+
+          def body(v, fp):
+              return redact(raw_body(v, fp))
+
+
+          def raw_body(v, fp):
+              f, a, b = first_file(v)
+              where = f"`{f}`" + (f", linhas {a}-{b}" if a else "")
+              # Sem trecho de código, evidência ou script de prova: podem conter dado pessoal ou segredo.
+              parts = [f"**Severidade:** {v.get('severity', '?').upper()} (CVSS {v.get('cvss', '?')})",
+                       f"**CWE:** {v.get('cwe', '?')}", f"**Onde:** {where}",
+                       f"**Confiança:** {v.get('confidence', '?')} · **Esforço para corrigir:** {v.get('fix_effort', '?')}",
+                       "## Descrição", str(v.get("description", ""))[:2500],
+                       "## Impacto", str(v.get("impact", ""))[:1200],
+                       "## Como corrigir", str(v.get("remediation_steps", ""))[:2500],
+                       f"Relatório completo (achado `{v.get('id')}`): artefato `strix-report` na execução {RUN_URL}",
+                       f"<!-- strix-fp:{fp} -->"]
+              return "\n\n".join(parts)
+
+
+          files = sorted(glob.glob(os.path.join(ROOT, "*", "vulnerabilities.json")), key=os.path.getmtime)
+          vulns = json.load(open(files[-1])) if files else []
+          if not files:
+              print("Sem vulnerabilities.json: o Strix não registrou achado nenhum.")
+          complete = MODE != "quick" and FAIL_ON != "critical"
+
+          issues = []
+          for page in range(1, 4):
+              batch = api("GET", f"/repos/{REPO}/issues?labels={LABEL}&state=all&per_page=100&page={page}")
+              issues += [i for i in batch if "pull_request" not in i]
+              if len(batch) < 100:
+                  break
+          by_fp = {}
+          for i in issues:
+              m = re.search(r"<!-- strix-fp:([0-9a-f]{16}) -->", i.get("body") or "")
+              if m:
+                  by_fp.setdefault(m.group(1), i)
+
+          found, created, summary = set(), 0, []
+          for v in sorted(vulns, key=lambda x: -RANK.get(str(x.get("severity", "")).lower(), 0)):
+              sev = str(v.get("severity", "")).lower()
+              if RANK.get(sev, 0) < RANK[MIN_SEV]:
+                  summary.append(f"- {sev}: {v.get('title', '')[:120]}")
+                  continue
+              fp = fingerprint(v)
+              found.add(fp)
+              old = by_fp.get(fp)
+              if old and old["state"] == "open":
+                  comment(old["number"], f"Ainda presente no scan de {TODAY}: {RUN_URL}")
+                  print(f"#{old['number']} continua aberta.")
+              elif old:
+                  api("PATCH", f"/repos/{REPO}/issues/{old['number']}", {"state": "open"})
+                  comment(old["number"], f"Reaberta: o problema voltou a aparecer no scan de {TODAY}: {RUN_URL}")
+                  print(f"#{old['number']} reaberta.")
+              elif created < MAX_NEW:
+                  title = f"[security-scan] {sev.upper()}: {v.get('title', 'achado do Strix')}"[:240]
+                  n = api("POST", f"/repos/{REPO}/issues", {"title": title, "body": body(v, fp), "labels": [LABEL]})["number"]
+                  created += 1
+                  print(f"#{n} aberta: {title}")
+              else:
+                  summary.append(f"- {sev} (passou do limite de {MAX_NEW} issues novas): {v.get('title', '')[:120]}")
+
+          if complete:
+              for i in issues:
+                  if i["state"] != "open":
+                      continue
+                  m = re.search(r"<!-- strix-fp:([0-9a-f]{16}) -->", i.get("body") or "")
+                  if m and m.group(1) in found:
+                      continue
+                  msg = (f"Não encontrado no scan completo de {TODAY}. Fechada. Execução: {RUN_URL}" if m else
+                         f"Fechada: o scan agora abre uma issue por achado. Execução: {RUN_URL}")
+                  comment(i["number"], msg)
+                  api("PATCH", f"/repos/{REPO}/issues/{i['number']}", {"state": "closed", "state_reason": "completed"})
+                  print(f"#{i['number']} fechada.")
+          else:
+              print("Scan rápido ou só crítico: não fecho issue nenhuma.")
+
+          if summary and os.environ.get("GITHUB_STEP_SUMMARY"):
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as fh:
+                  fh.write("### Achados sem issue (abaixo de médio ou acima do limite)\n" + "\n".join(summary) + "\n")
+          PY_ISSUES
 
       - name: Limpar a pasta temporária
         if: always()
