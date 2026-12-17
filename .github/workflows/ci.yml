@@ -49,6 +49,10 @@ on:
         description: "Comando opcional de checagens que só leem a árvore (grep, sem banco). Roda no job fast, antes do Vitest. Vazio = desligado."
         type: string
         default: ""
+      docs_checks_command:
+        description: "Comando opcional de checagens da documentação. Roda em job próprio, em todo PR, inclusive no que só muda documentação. Vazio = desligado."
+        type: string
+        default: ""
       pr_test_script:
         description: "Script do repositório que roda os testes de PR (recebe CHANGED_FILE e FULL_SUITE). Vazio = lógica padrão."
         type: string
@@ -122,6 +126,20 @@ jobs:
           fi
           if grep -Eq '^(src/|supabase/|e2e/|tests/|playwright\.config|package\.json|bun\.lock|\.github/workflows/)' "$CHANGED"; then out run_e2e true; else out run_e2e false; fi
           if grep -Eiq "$CONCURRENCY_RE" "$CHANGED"; then out run_concurrency true; else out run_concurrency false; fi
+
+  # Job próprio: os demais são pulados quando o PR só muda documentação.
+  docs:
+    name: "Checagens de documentação"
+    needs: scope
+    if: inputs.docs_checks_command != ''
+    runs-on: [self-hosted, ci-fast]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4.2.2
+      - name: Checagens de documentação
+        env:
+          DOCS_CHECKS_COMMAND: ${{ inputs.docs_checks_command }}
+        run: bash -c "$DOCS_CHECKS_COMMAND"
 
   fast:
     name: "Tipos, Lint, Vitest e Build"
@@ -357,7 +375,7 @@ jobs:
 
   ci-ok:
     name: "ci-ok"
-    needs: [scope, fast, deno, db, e2e, concurrency]
+    needs: [scope, docs, fast, deno, db, e2e, concurrency]
     if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     runs-on: [self-hosted, ci-fast]
     timeout-minutes: 8
@@ -368,12 +386,14 @@ jobs:
       - name: Decidir se o PR pode entrar
         env:
           # Quais jobs eram obrigatórios, segundo o escopo e as entradas do workflow.
+          EXPECT_DOCS: ${{ inputs.docs_checks_command != '' }}
           EXPECT_FAST: ${{ needs.scope.outputs.docs_only != 'true' }}
           EXPECT_DENO: ${{ inputs.deno && needs.scope.outputs.docs_only != 'true' }}
           EXPECT_DB: ${{ inputs.db && needs.scope.outputs.run_db == 'true' }}
           EXPECT_E2E: ${{ inputs.e2e && needs.scope.outputs.run_e2e == 'true' }}
           EXPECT_CONCURRENCY: ${{ inputs.concurrency_command != '' && needs.scope.outputs.run_concurrency == 'true' }}
           R_SCOPE: ${{ needs.scope.result }}
+          R_DOCS: ${{ needs.docs.result }}
           R_FAST: ${{ needs.fast.result }}
           R_DENO: ${{ needs.deno.result }}
           R_DB: ${{ needs.db.result }}
@@ -392,6 +412,7 @@ jobs:
             elif [ "$2" = true ] && [ "$3" != success ]; then echo "::error::$1 era obrigatório e terminou como '$3'"; fail=1
             else echo "$1: $3"; fi
           }
+          check docs "$EXPECT_DOCS" "$R_DOCS"
           check fast "$EXPECT_FAST" "$R_FAST"
           check deno "$EXPECT_DENO" "$R_DENO"
           check db "$EXPECT_DB" "$R_DB"

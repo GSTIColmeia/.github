@@ -31,6 +31,8 @@ jobs:
 
 O check obrigatório de merge é `ci / ci-ok`. Para trocar a versão, abra um PR que muda o SHA. Para voltar, restaure o SHA anterior.
 
+`docs_checks_command` roda um comando em job próprio, em todo PR, inclusive no que só muda documentação. O `ci-ok` exige o resultado.
+
 ## Revisão por IA (`ai_review: true`)
 
 - Roda no `ci-light`, só em PR pronto (não em rascunho).
