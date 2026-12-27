@@ -7,7 +7,7 @@ Este repositório guarda a automação central da organização `GSTIColmeia`. T
 | Máquina | Runner | Função |
 | --- | --- | --- |
 | Integrator (`clm-ntg-srv01`) | `ci-fast` | Escopo, tipos, lint, Vitest, build, Deno e o `ci-ok`. |
-| Integrator (`clm-ntg-srv01`) | `ci-db` | Banco (pgTAP), e2e e prova de concorrência. Usa Docker rootless. |
+| srv03 (`clm-oci-srv02-arm`) | `ci-db` | Banco (pgTAP), e2e e prova de concorrência. Usa Docker rootless. |
 | CLM-OCI-SRV01 | `ci-light` | Só a revisão por IA. Guarda a chave do 9Router. |
 | CLM-OCI-SRV00 | — | Monitor da CI. Abre e fecha issues `ci-alert`. |
 
@@ -54,9 +54,10 @@ Rode cada script no servidor indicado. Os scripts pedem os tokens sem mostrar o 
 
 | Script | Servidor |
 | --- | --- |
-| `infra/ci-server/setup-ci-server.sh` | Integrator |
-| `infra/ci-server/install-probe.sh` | Integrator (sonda de leitura para o monitor) |
-| `infra/ci-server/setup-strix.sh` | Integrator (scan de segurança semanal) |
+| `infra/ci-server/setup-ci-server.sh fast` | ntg01 (runner `ci-fast`) |
+| `infra/ci-server/setup-ci-server.sh db` | srv03 (runner `ci-db`, com Docker) |
+| `infra/ci-server/install-probe.sh` | ntg01 (sonda de leitura para o monitor) |
+| `infra/ci-server/setup-strix.sh` | srv03 (scan de segurança a cada 15 dias) |
 | `infra/ci-light/setup-ci-light.sh` | CLM-OCI-SRV01 |
 | `infra/monitor/setup-monitor.sh` | CLM-OCI-SRV00 |
 

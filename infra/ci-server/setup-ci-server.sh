@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# setup-ci-server.sh — prepara o servidor da Integrator para a CI self-hosted da org GSTIColmeia.
-# Cria 2 runners (ci-fast e ci-db), instala as ferramentas com versão fixa e define limites de memória.
-# Uso:   sudo bash setup-ci-server.sh            (instala; pede os tokens sem mostrar o que é digitado)
-#        sudo bash setup-ci-server.sh --selftest (confere limites e testa um container de 6 GB)
+# setup-ci-server.sh — prepara UM servidor da CI self-hosted da org GSTIColmeia, com um único papel.
+# Papéis: fast = runner ci-fast (sem Docker, limite de 4 GB; ex.: ntg01)
+#         db   = runner ci-db (Docker rootless, limite de 8 GB, 1 GB de swap; ex.: srv03)
+# Instala as ferramentas com versão fixa e define o limite de memória do papel.
+# Uso:   sudo bash setup-ci-server.sh fast|db            (instala; pede o token sem mostrar o que é digitado)
+#        sudo bash setup-ci-server.sh fast|db --selftest (confere limites e o runner; no db testa um container de 10 GB)
 # Pode rodar de novo: o que já existe é mantido.
 set -euo pipefail
 
@@ -12,12 +14,18 @@ DOCKER_MODE="${COLMEIA_DOCKER_MODE:-rootless}"   # rootless | system (plano B se
 TOOLS_DIR=/opt/colmeia-tools
 CONF_DIR=/etc/colmeia-ci
 VERSIONS_FILE="$CONF_DIR/versions.env"
-# usuário:limite de memória:limite de swap:usa docker
-# ci-db tem 1 GB de swap: o scan semanal do Strix (Docker + sandbox) bateu em 3 GB e foi morto pelo OOM killer.
-RUNNERS=("ci-fast:4G:0:no" "ci-db:4G:1G:yes")
 
 log() { printf '\n==> %s\n' "$*"; }
 die() { printf 'ERRO: %s\n' "$*" >&2; exit 1; }
+
+ROLE="${1:-}"
+# usuário:limite de memória:limite de swap:usa docker
+# ci-db tem 1 GB de swap: o scan semanal do Strix (Docker + sandbox) bateu em 3 GB e foi morto pelo OOM killer.
+case "$ROLE" in
+  fast) RUNNERS=("ci-fast:4G:0:no") ;;
+  db)   RUNNERS=("ci-db:8G:1G:yes") ;;
+  *) die "passe o papel: fast ou db (ex.: sudo bash setup-ci-server.sh db)." ;;
+esac
 
 [ "$(id -u)" -eq 0 ] || die "rode com sudo."
 command -v apt-get >/dev/null || die "este script espera Debian ou Ubuntu."
@@ -45,21 +53,23 @@ selftest() {
     systemctl is-active --quiet "user@$id.service" || { echo "  user@$id não está ativo"; ok=0; }
     as_user "$u" systemctl --user is-active "colmeia-runner.service" || ok=0
   done
-  echo "Teste de memória: um container do ci-db tenta usar 6 GB (o limite de 4 GB mais 1 GB de swap deve pará-lo)..."
-  local out code=0 dh=()
-  [ "$DOCKER_MODE" = rootless ] && dh=(DOCKER_HOST="unix:///run/user/$(uid_of ci-db)/docker.sock")
-  # shellcheck disable=SC2016
-  out="$(as_user ci-db env "${dh[@]}" docker run --rm alpine sh -c 'a=$(head -c 6000000000 /dev/zero | tr "\0" a); echo ALOCOU' 2>&1)" || code=$?
-  echo "  código de saída: $code"
-  if [ "$code" -ne 0 ] && ! grep -q ALOCOU <<<"$out"; then
-    echo "  OK: o container foi parado pelo limite."
-  else
-    echo "  FALHOU: o container usou 6 GB sem ser parado. Use COLMEIA_DOCKER_MODE=system e monitore o OOM."; ok=0
+  if [ "$ROLE" = db ]; then
+    echo "Teste de memória: um container do ci-db tenta usar 10 GB (o limite de 8 GB mais 1 GB de swap deve pará-lo)..."
+    local out code=0 dh=()
+    [ "$DOCKER_MODE" = rootless ] && dh=(DOCKER_HOST="unix:///run/user/$(uid_of ci-db)/docker.sock")
+    # shellcheck disable=SC2016
+    out="$(as_user ci-db env "${dh[@]}" docker run --rm alpine sh -c 'a=$(head -c 10000000000 /dev/zero | tr "\0" a); echo ALOCOU' 2>&1)" || code=$?
+    echo "  código de saída: $code"
+    if [ "$code" -ne 0 ] && ! grep -q ALOCOU <<<"$out"; then
+      echo "  OK: o container foi parado pelo limite."
+    else
+      echo "  FALHOU: o container usou 10 GB sem ser parado. Use COLMEIA_DOCKER_MODE=system e monitore o OOM."; ok=0
+    fi
   fi
   if [ "$ok" -eq 1 ]; then echo "SELFTEST OK"; else echo "SELFTEST COM FALHA"; exit 1; fi
   exit 0
 }
-[ "${1:-}" = "--selftest" ] && selftest
+[ "${2:-}" = "--selftest" ] && selftest
 
 # ---------------------------------------------------------------- pacotes base
 log "Instalando pacotes base"
@@ -127,7 +137,8 @@ if [ "$A_RUNNER" = x64 ] && ! dpkg -s google-chrome-stable >/dev/null 2>&1; then
   apt-mark hold google-chrome-stable >/dev/null
 fi
 
-# ---------------------------------------------------------------- Docker
+# ---------------------------------------------------------------- Docker (só o papel db)
+if [ "$ROLE" = db ]; then
 log "Instalando Docker"
 if ! command -v docker >/dev/null; then
   install -m 0755 -d /etc/apt/keyrings
@@ -140,7 +151,14 @@ fi
 if [ "$DOCKER_MODE" = rootless ]; then
   systemctl disable --now docker.service docker.socket >/dev/null 2>&1 || true
   # Ubuntu 24.04 bloqueia user namespace sem perfil do AppArmor para o rootlesskit.
-  if [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" = 1 ] && [ -d /etc/apparmor.d ]; then
+  # O 26.04 já traz o perfil "rootlesskit"; um segundo perfil para o mesmo binário anula os dois.
+  if [ -e /etc/apparmor.d/rootlesskit ]; then
+    if [ -e /etc/apparmor.d/usr.bin.rootlesskit ]; then
+      apparmor_parser -R /etc/apparmor.d/usr.bin.rootlesskit 2>/dev/null || true
+      rm -f /etc/apparmor.d/usr.bin.rootlesskit
+      systemctl restart apparmor.service
+    fi
+  elif [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" = 1 ] && [ -d /etc/apparmor.d ]; then
     cat > /etc/apparmor.d/usr.bin.rootlesskit <<'EOF'
 abi <abi/4.0>,
 include <tunables/global>
@@ -152,9 +170,11 @@ EOF
     systemctl restart apparmor.service
   fi
 fi
+fi
 
 # ---------------------------------------------------------------- usuários e limites
-read_secret() { local v; read -rsp "$1: " v </dev/tty; echo >&2; printf '%s' "$v"; }
+# $2 = valor já recebido por variável de ambiente (execução sem terminal).
+read_secret() { local v="${2:-}"; [ -n "$v" ] || { read -rsp "$1: " v </dev/tty; echo >&2; }; printf '%s' "$v"; }
 reg_url_name="$(hostname -s)"
 
 for r in "${RUNNERS[@]}"; do
@@ -191,7 +211,7 @@ for r in "${RUNNERS[@]}"; do
     "$rdir/bin/installdependencies.sh" >/dev/null
   fi
   if [ ! -f "$rdir/.runner" ]; then
-    export ACTIONS_RUNNER_INPUT_TOKEN; ACTIONS_RUNNER_INPUT_TOKEN="$(read_secret "Token de registro do runner $u (gerado agora no GitHub)")"
+    export ACTIONS_RUNNER_INPUT_TOKEN; ACTIONS_RUNNER_INPUT_TOKEN="$(read_secret "Token de registro do runner $u (gerado agora no GitHub)" "${COLMEIA_RUNNER_TOKEN:-}")"
     runuser -u "$u" -- bash -c "cd '$rdir' && ./config.sh --unattended --replace --url '$ORG_URL' \
       --runnergroup '$RUNNER_GROUP' --name '$reg_url_name-$u' --labels '$u' --work _work"
     unset ACTIONS_RUNNER_INPUT_TOKEN
@@ -229,10 +249,15 @@ log "Instalando limpeza (só age com disco acima de 80% e sem job rodando)"
 cat > /usr/local/sbin/colmeia-ci-cleanup <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
+users="$(cut -d: -f1 /etc/passwd | grep -E '^ci-(fast|db)$' || true)"  # só os runners deste servidor
+for u in $users; do pgrep -u "$u" -f Runner.Worker >/dev/null && { echo "job em andamento: adiado"; exit 0; }; done
+if id ci-db >/dev/null 2>&1; then  # teto de 20 GB para o cache de build do Docker (só no ci-db)
+  id_="$(id -u ci-db)"
+  runuser -u ci-db -- env XDG_RUNTIME_DIR="/run/user/$id_" DOCKER_HOST="unix:///run/user/$id_/docker.sock" docker builder prune -af --keep-storage 20GB >/dev/null 2>&1 || true
+fi
 use="$(df --output=pcent /home | tail -n1 | tr -dc 0-9)"
 [ "$use" -gt 80 ] || exit 0
-for u in ci-fast ci-db; do pgrep -u "$u" -f Runner.Worker >/dev/null && { echo "job em andamento: adiado"; exit 0; }; done
-for u in ci-fast ci-db; do
+for u in $users; do
   id_="$(id -u "$u")"; env_=(env XDG_RUNTIME_DIR="/run/user/$id_" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$id_/bus")
   runuser -u "$u" -- "${env_[@]}" systemctl --user stop colmeia-runner.service
   rm -rf "/home/$u/actions-runner/_work/"* 2>/dev/null || true
@@ -254,5 +279,5 @@ cat > /etc/logrotate.d/colmeia-ci <<'EOF'
 }
 EOF
 
-log "Pronto. Confira: os 2 runners devem aparecer 'Idle' em GitHub > GSTIColmeia > Settings > Actions > Runners."
-echo "Depois rode: sudo bash $0 --selftest"
+log "Pronto. Confira: o runner ${RUNNERS[0]%%:*} deve aparecer 'Idle' em GitHub > GSTIColmeia > Settings > Actions > Runners."
+echo "Depois rode: sudo bash $0 $ROLE --selftest"

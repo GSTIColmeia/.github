@@ -77,7 +77,8 @@ fi
 source "$VERSIONS_FILE"
 log "Versão fixa do runner: $RUNNER_VERSION"
 
-read_secret() { local v; read -rsp "$1: " v </dev/tty; echo >&2; printf '%s' "$v"; }
+# $2 = valor já recebido por variável de ambiente (execução sem terminal).
+read_secret() { local v="${2:-}"; [ -n "$v" ] || { read -rsp "$1: " v </dev/tty; echo >&2; }; printf '%s' "$v"; }
 
 log "Usuário e limite de memória ($MEM_MAX)"
 id "$RUN_USER" >/dev/null 2>&1 || useradd -m -s /bin/bash "$RUN_USER"
@@ -91,7 +92,7 @@ systemctl daemon-reload
 # Chave do 9Router: só o usuário ci-light lê. Ela não vai para o repositório nem para o GitHub.
 if [ ! -s "$ROUTER_ENV" ]; then
   log "Chave do 9Router"
-  key="$(read_secret "Chave de API do 9Router (não aparece na tela)")"
+  key="$(read_secret "Chave de API do 9Router (não aparece na tela)" "${COLMEIA_ROUTER_KEY:-}")"
   [ -n "$key" ] || die "chave vazia."
   install -d -m 0750 -o root -g "$RUN_USER" "$(dirname "$ROUTER_ENV")"
   umask 077
@@ -108,7 +109,7 @@ if [ ! -d "$rdir" ]; then
   "$rdir/bin/installdependencies.sh" >/dev/null
 fi
 if [ ! -f "$rdir/.runner" ]; then
-  export ACTIONS_RUNNER_INPUT_TOKEN; ACTIONS_RUNNER_INPUT_TOKEN="$(read_secret "Token de registro do runner (gerado agora no GitHub)")"
+  export ACTIONS_RUNNER_INPUT_TOKEN; ACTIONS_RUNNER_INPUT_TOKEN="$(read_secret "Token de registro do runner (gerado agora no GitHub)" "${COLMEIA_RUNNER_TOKEN:-}")"
   runuser -u "$RUN_USER" -- bash -c "cd '$rdir' && ./config.sh --unattended --replace --url '$ORG_URL' \
     --runnergroup '$RUNNER_GROUP' --name '$(hostname -s)-$RUN_USER' --labels 'ci-light' --work _work"
   unset ACTIONS_RUNNER_INPUT_TOKEN
