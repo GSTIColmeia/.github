@@ -151,7 +151,14 @@ fi
 if [ "$DOCKER_MODE" = rootless ]; then
   systemctl disable --now docker.service docker.socket >/dev/null 2>&1 || true
   # Ubuntu 24.04 bloqueia user namespace sem perfil do AppArmor para o rootlesskit.
-  if [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" = 1 ] && [ -d /etc/apparmor.d ]; then
+  # O 26.04 já traz o perfil "rootlesskit"; um segundo perfil para o mesmo binário anula os dois.
+  if [ -e /etc/apparmor.d/rootlesskit ]; then
+    if [ -e /etc/apparmor.d/usr.bin.rootlesskit ]; then
+      apparmor_parser -R /etc/apparmor.d/usr.bin.rootlesskit 2>/dev/null || true
+      rm -f /etc/apparmor.d/usr.bin.rootlesskit
+      systemctl restart apparmor.service
+    fi
+  elif [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" = 1 ] && [ -d /etc/apparmor.d ]; then
     cat > /etc/apparmor.d/usr.bin.rootlesskit <<'EOF'
 abi <abi/4.0>,
 include <tunables/global>
