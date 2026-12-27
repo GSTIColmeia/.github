@@ -173,7 +173,8 @@ fi
 fi
 
 # ---------------------------------------------------------------- usuários e limites
-read_secret() { local v; read -rsp "$1: " v </dev/tty; echo >&2; printf '%s' "$v"; }
+# $2 = valor já recebido por variável de ambiente (execução sem terminal).
+read_secret() { local v="${2:-}"; [ -n "$v" ] || { read -rsp "$1: " v </dev/tty; echo >&2; }; printf '%s' "$v"; }
 reg_url_name="$(hostname -s)"
 
 for r in "${RUNNERS[@]}"; do
@@ -210,7 +211,7 @@ for r in "${RUNNERS[@]}"; do
     "$rdir/bin/installdependencies.sh" >/dev/null
   fi
   if [ ! -f "$rdir/.runner" ]; then
-    export ACTIONS_RUNNER_INPUT_TOKEN; ACTIONS_RUNNER_INPUT_TOKEN="$(read_secret "Token de registro do runner $u (gerado agora no GitHub)")"
+    export ACTIONS_RUNNER_INPUT_TOKEN; ACTIONS_RUNNER_INPUT_TOKEN="$(read_secret "Token de registro do runner $u (gerado agora no GitHub)" "${COLMEIA_RUNNER_TOKEN:-}")"
     runuser -u "$u" -- bash -c "cd '$rdir' && ./config.sh --unattended --replace --url '$ORG_URL' \
       --runnergroup '$RUNNER_GROUP' --name '$reg_url_name-$u' --labels '$u' --work _work"
     unset ACTIONS_RUNNER_INPUT_TOKEN
