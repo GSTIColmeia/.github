@@ -120,9 +120,12 @@ else
     sh -c "tar -I 'zstd -1 -T0' -cf '/cache/${TMP_NAME}' -C /pgdata . && ${CHOWN_CMD}"
   mv -f "${CACHE_DIR}/${TMP_NAME}" "$CACHE_FILE"
   docker start "$PG_CONTAINER" >/dev/null
-  until docker exec "$PG_CONTAINER" pg_isready -U postgres >/dev/null 2>&1; do
+  # O "supabase status" falha enquanto o container não está saudável. Só o pg_isready não basta.
+  for _ in $(seq 240); do
+    [ "$(docker inspect -f '{{.State.Health.Status}}' "$PG_CONTAINER")" = healthy ] && break
     sleep 0.5
   done
+  [ "$(docker inspect -f '{{.State.Health.Status}}' "$PG_CONTAINER")" = healthy ]
   t1=$(date +%s)
   echo "[db-cache] Migrations aplicadas e cache salvo em $((t1-t0))s."
 fi

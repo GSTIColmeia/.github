@@ -137,6 +137,18 @@ if [ "$A_RUNNER" = x64 ] && ! dpkg -s google-chrome-stable >/dev/null 2>&1; then
   apt-mark hold google-chrome-stable >/dev/null
 fi
 
+# O Google não publica Chrome para Linux ARM64. O e2e usa o Chromium do Playwright.
+if [ "$A_RUNNER" != x64 ] && [ "$ROLE" = db ] && ! command -v chromium >/dev/null; then
+  log "Instalando Chromium (Playwright)"
+  PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright npx -y playwright@1.66.1 install --with-deps --no-shell chromium
+  chmod -R a+rX /opt/ms-playwright
+  CHROMIUM_BIN="$(ls -d /opt/ms-playwright/chromium-*/chrome-linux*/chrome | tail -1)"
+  ln -sfn "$CHROMIUM_BIN" /usr/local/bin/chromium
+  # O AppArmor do Ubuntu bloqueia o sandbox do navegador sem este perfil.
+  printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile ci-chromium %s flags=(unconfined) {\n  userns,\n}\n' "$CHROMIUM_BIN" > /etc/apparmor.d/ci-chromium
+  apparmor_parser -r /etc/apparmor.d/ci-chromium
+fi
+
 # ---------------------------------------------------------------- Docker (só o papel db)
 if [ "$ROLE" = db ]; then
 log "Instalando Docker"
