@@ -93,7 +93,7 @@ jobs:
       run_e2e: ${{ steps.scope.outputs.run_e2e }}
       run_concurrency: ${{ steps.scope.outputs.run_concurrency }}
     steps:
-      - uses: actions/checkout@v4.2.2
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
       - name: Classificar o diff
@@ -135,7 +135,7 @@ jobs:
     runs-on: [self-hosted, ci-fast]
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4.2.2
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - name: Checagens de documentação
         env:
           DOCS_CHECKS_COMMAND: ${{ inputs.docs_checks_command }}
@@ -149,11 +149,40 @@ jobs:
     # A suíte completa do set365 passa de 60 minutos no runner ci-fast carregado.
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4.2.2
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
       - name: Instalar dependências
         run: bun install --frozen-lockfile --prefer-offline
+      - name: Buscar segredos no código (gitleaks 8.30.1, só relatório)
+        # Primeira implantação: só relatório, porque há alarmes falsos (fixtures de teste e a chave pública no .env).
+        # Para passar a bloquear, crie um .gitleaksignore no repositório e tire o continue-on-error.
+        continue-on-error: true
+        # Lê os commits novos. Em rodada agendada ou manual, lê só os arquivos atuais.
+        # Histórico antigo fica de fora: um segredo antigo não pode travar todo PR.
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+          GITLEAKS_VERSION: "8.30.1"
+          GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+        run: |
+          set -euo pipefail
+          [ "$(uname -m)" = x86_64 ] || { echo "::error::O gitleaks fixado só roda em x86_64."; exit 1; }
+          dir="$RUNNER_TEMP/gitleaks"; mkdir -p "$dir"; trap 'rm -rf "$dir"' EXIT
+          curl -fsSL --max-time 120 -o "$dir/gl.tar.gz" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  $dir/gl.tar.gz" | sha256sum -c -
+          tar -xzf "$dir/gl.tar.gz" -C "$dir" gitleaks
+          case "$EVENT" in pull_request) BASE="$BASE_SHA" ;; push) BASE="$BEFORE_SHA" ;; *) BASE="" ;; esac
+          if [ -n "$BASE" ] && [ "$BASE" != 0000000000000000000000000000000000000000 ] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            "$dir/gitleaks" detect --source . --redact --exit-code 1 --log-opts="$BASE..HEAD"
+          else
+            "$dir/gitleaks" detect --source . --no-git --redact --exit-code 1
+          fi
+      - name: Ver vulnerabilidades nas dependências (só relatório)
+        # Primeira implantação: mostra os achados altos e críticos, sem reprovar o fast. Trocar para bloquear depois.
+        continue-on-error: true
+        run: bun audit --audit-level=high
       - name: Checagens de árvore
         if: inputs.tree_checks_command != ''
         env:
@@ -198,7 +227,7 @@ jobs:
     runs-on: [self-hosted, ci-fast]
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4.2.2
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - name: Checar tipos das Edge Functions
         run: |
           shopt -s nullglob
@@ -212,7 +241,7 @@ jobs:
     runs-on: [self-hosted, ci-db]
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4.2.2
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - name: Subir Postgres com cache de migrations
         uses: GSTIColmeia/.github/actions/supabase-db-cache@cab5ae95f3892b472e7dcf1853845c0d35c192f2
         with:
@@ -233,7 +262,7 @@ jobs:
     runs-on: [self-hosted, ci-db]
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4.2.2
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - name: Instalar dependências
         run: bun install --frozen-lockfile --prefer-offline
       - name: Subir stack Supabase enxuta com cache
@@ -252,7 +281,7 @@ jobs:
         run: bash -c "$E2E_COMMAND"
       - name: Guardar rastros da falha
         if: failure()
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: e2e-falhas
           path: test-results/
@@ -279,7 +308,7 @@ jobs:
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d ${{ inputs.concurrency_db_name }}"
           --health-interval 5s --health-timeout 5s --health-retries 20
     steps:
-      - uses: actions/checkout@v4.2.2
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - run: bun install --frozen-lockfile --prefer-offline
       - name: Rodar a prova
         env:
@@ -319,7 +348,7 @@ jobs:
           [ -s "$diff_file" ] || { echo "Sem alterações para revisar."; verdict OK; exit 0; }
           truncated=false; [ "$(stat -c %s "$diff_file")" -gt 60000 ] && truncated=true
           diff="$(head -c 60000 "$diff_file")"
-          hash="$( { cat "$diff_file"; printf '\0%s\0review-v3' "$MODEL_ID"; } | sha256sum | cut -d' ' -f1)"
+          hash="$( { cat "$diff_file"; printf '\0%s\0review-v4' "$MODEL_ID"; } | sha256sum | cut -d' ' -f1)"
 
           # Comentário anterior da automação (se existir). Mesmo diff e modelo = reaproveita o veredito.
           prev="$(gh_api "$GITHUB_API_URL/repos/$REPO/issues/$PR_NUMBER/comments?per_page=100" \
@@ -353,12 +382,13 @@ jobs:
           fi
           if [ -n "$content" ]; then
             last="$(printf '%s\n' "$content" | grep -E '^[[:space:]]*VEREDITO:' | tail -1 | tr -d '[:space:]')"
-            case "$last" in VEREDITO:CRITICO) v=CRITICO ;; *) v=OK ;; esac
+            case "$last" in VEREDITO:CRITICO) v=CRITICO ;; VEREDITO:OK) v=OK ;; *) v=INVALIDO ;; esac
             body="### Revisão de Código (\`$MODEL_ID\`)"$'\n\n'"$content"
           else
             echo "::warning::Revisão de IA indisponível ($falha). O ci-ok não será bloqueado."
             body="### Revisão de Código (\`$MODEL_ID\`)"$'\n\n'"⚠️ Revisão automática indisponível ($falha). Faça a revisão manual."
           fi
+          [ "$v" = INVALIDO ] && { echo "::warning::A IA não deu veredito claro. Isso não conta como aprovação."; body+=$'\n\n'"⚠️ A resposta não trouxe um veredito claro na última linha. Não conta como aprovação: faça a revisão manual."; }
           [ "$truncated" = true ] && body+=$'\n\n'"A revisão recebeu somente os primeiros 60.000 caracteres do diff."
           body+=$'\n\n'"<!-- colmeia-ai-review:$hash -->"$'\n'"<!-- colmeia-ai-verdict:$v -->"
           if [ -n "$prev" ]; then
