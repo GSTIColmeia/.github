@@ -1,0 +1,171 @@
+name: Colmeia CI v2 pilot
+on:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: [self-hosted, Linux, X64, ci-plan]
+    timeout-minutes: 5
+    outputs:
+      tree: ${{ steps.plan.outputs.tree }}
+      node: ${{ steps.plan.outputs.node }}
+      checks: ${{ steps.plan.outputs.checks }}
+      integration: ${{ steps.plan.outputs.integration }}
+      integration_script: ${{ steps.plan.outputs.integration_script }}
+    env:
+      CI_DIR: ci-v2-${{ github.run_id }}-${{ github.run_attempt }}-plan
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+          path: ${{ env.CI_DIR }}
+      - id: plan
+        name: Validate manifest and freeze required checks
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+        run: |
+          set -euo pipefail
+          cd "$CI_DIR"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 - <<'PY'
+          import os,json,re,subprocess,pathlib
+          def require(ok,msg):
+              if not ok: raise SystemExit(msg)
+          def git(*args):
+              return subprocess.check_output(["git",*args],text=True).strip()
+          def load(path):
+              p=pathlib.Path(path)
+              require(p.is_file() and not p.is_symlink(), "missing or symlinked "+path)
+              return json.loads(p.read_text())
+          m=load(".colmeia/ci.json")
+          require(set(m)=={"version","stack","lockfile","node_major","checks","integration","delivery"},"manifest schema mismatch")
+          require(m["version"]==1 and m["stack"]=="node-npm" and m["lockfile"]=="package-lock.json","unsupported profile")
+          require(type(m["node_major"]) is int and m["node_major"] in (20,22,24),"unsupported Node major")
+          require(m["delivery"]=={"profile":"none"},"delivery not supported by pilot")
+          load("package-lock.json")
+          pkg=load("package.json")
+          checks=m["checks"]; required=["syntax","test","build"]; allowed=["syntax","lint","types","test","build"]
+          require(isinstance(checks,dict) and set(checks)==set(allowed),"explicit status required for every check")
+          scripts=pkg.get("scripts",{})
+          selected=[]
+          for k in allowed:
+              v=checks[k]
+              require(isinstance(v,dict),"invalid check "+k)
+              if set(v)=={"script"}:
+                  s=v["script"]
+                  require(isinstance(s,str) and re.fullmatch(r"[A-Za-z0-9:_-]+",s) and s in scripts,"missing/invalid script "+k)
+                  selected.append(s)
+              else:
+                  require(k not in required and set(v)=={"not_applicable"} and isinstance(v["not_applicable"],str) and len(v["not_applicable"].strip())>=10,"required check or reason missing: "+k)
+          require(not pathlib.Path("tsconfig.json").exists() or "script" in checks["types"],"TypeScript requires types check")
+          integ=m["integration"]; require(isinstance(integ,dict),"invalid integration")
+          if integ.get("required") is True:
+              require(set(integ)=={"required","script"} and isinstance(integ["script"],str) and re.fullmatch(r"[A-Za-z0-9:_-]+",integ["script"]) and integ["script"] in scripts,"integration script missing")
+              integration_script=integ["script"]
+          else:
+              require(integ.get("required") is False and set(integ)=={"required","reason"} and isinstance(integ["reason"],str) and len(integ["reason"].strip())>=10,"integration decision missing")
+              integration_script=""
+              require(not pathlib.Path("supabase").exists() and not pathlib.Path("playwright.config.ts").exists() and not pathlib.Path("playwright.config.js").exists(),"database/browser profile requires separate validation")
+          base=os.environ.get("BASE_SHA","")
+          if os.environ.get("GITHUB_EVENT_NAME")=="pull_request":
+              require(os.environ.get("DRAFT")!="true","draft PR")
+              require(re.fullmatch(r"[0-9a-f]{40}",base or "") is not None,"base SHA missing")
+              require(re.fullmatch(r"[0-9a-f]{40}",os.environ.get("HEAD_SHA","")) is not None,"head SHA missing")
+              changed=git("diff","--name-only",base,"HEAD").splitlines()
+              require(not any(p==".colmeia/ci.json" or p.startswith(".github/") for p in changed),"CI contract/workflow change requires separate validated rollout")
+              previous=json.loads(git("show",base+":package.json"))
+              require(previous.get("scripts",{})==scripts,"script change requires separate validated rollout")
+              print("PR base",base,"head",os.environ["HEAD_SHA"])
+          tree=git("rev-parse","HEAD^{tree}")
+          print("CENTRAL_PLAN_V2",tree,"checks",selected,"integration",integ)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f:
+              for k,v in {"tree":tree,"node":m["node_major"],"checks":json.dumps(selected,separators=(",",":")),"integration":str(integ["required"]).lower(),"integration_script":integration_script}.items(): f.write(f"{k}={v}\n")
+          PY
+      - if: always()
+        name: Clean plan checkout
+        run: rm -rf -- "$GITHUB_WORKSPACE/$CI_DIR"
+  heavy:
+    needs: plan
+    runs-on: [self-hosted, Linux, X64, ci-heavy]
+    timeout-minutes: 15
+    env:
+      CI_DIR: ci-v2-${{ github.run_id }}-${{ github.run_attempt }}-heavy
+      TREE: ${{ needs.plan.outputs.tree }}
+      NODE_MAJOR: ${{ needs.plan.outputs.node }}
+      CHECKS: ${{ needs.plan.outputs.checks }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          path: ${{ env.CI_DIR }}
+      - name: Validate and build
+        run: |
+          set -euo pipefail
+          cd "$CI_DIR"
+          test "$(git rev-parse HEAD^{tree})" = "$TREE"
+          test "$(node -p 'process.versions.node.split(".")[0]')" = "$NODE_MAJOR"
+          npm ci --no-audit --no-fund
+          python3 - <<'PY'
+          import os,json,subprocess
+          for script in json.loads(os.environ["CHECKS"]):
+              subprocess.run(["npm","run",script],check=True)
+          PY
+      - if: always()
+        run: rm -rf -- "$GITHUB_WORKSPACE/$CI_DIR"
+  integration:
+    needs: plan
+    if: needs.plan.outputs.integration == 'true'
+    runs-on: [self-hosted, Linux, ARM64, ci-integration]
+    timeout-minutes: 25
+    env:
+      CI_DIR: ci-v2-${{ github.run_id }}-${{ github.run_attempt }}-integration
+      TREE: ${{ needs.plan.outputs.tree }}
+      NODE_MAJOR: ${{ needs.plan.outputs.node }}
+      INTEGRATION_SCRIPT: ${{ needs.plan.outputs.integration_script }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          path: ${{ env.CI_DIR }}
+      - name: Integration in ARM64
+        run: |
+          set -euo pipefail
+          cd "$CI_DIR"
+          test "$(git rev-parse HEAD^{tree})" = "$TREE"
+          test "$(node -p 'process.versions.node.split(".")[0]')" = "$NODE_MAJOR"
+          npm ci --no-audit --no-fund
+          npm run "$INTEGRATION_SCRIPT"
+      - if: always()
+        run: rm -rf -- "$GITHUB_WORKSPACE/$CI_DIR"
+  ci-ok:
+    if: always()
+    needs: [plan,heavy,integration]
+    runs-on: [self-hosted, Linux, X64, ci-plan]
+    timeout-minutes: 5
+    env:
+      PLAN: ${{ needs.plan.result }}
+      HEAVY: ${{ needs.heavy.result }}
+      INTEGRATION: ${{ needs.integration.result }}
+      REQUIRE_INTEGRATION: ${{ needs.plan.outputs.integration }}
+      TREE: ${{ needs.plan.outputs.tree }}
+    steps:
+      - name: Required check
+        run: |
+          set -euo pipefail
+          printf 'plan=%s heavy=%s integration=%s required=%s tree=%s\n' "$PLAN" "$HEAVY" "$INTEGRATION" "$REQUIRE_INTEGRATION" "$TREE"
+          test "$PLAN" = success
+          test "$HEAVY" = success
+          [[ "$TREE" =~ ^[0-9a-f]{40}$ ]]
+          case "$REQUIRE_INTEGRATION" in
+            true) test "$INTEGRATION" = success ;;
+            false) test "$INTEGRATION" = skipped ;;
+            *) exit 1 ;;
+          esac
+          echo CI_V2_OK
