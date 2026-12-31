@@ -45,7 +45,7 @@ jobs:
           m=load(".colmeia/ci.json")
           require(set(m)=={"version","stack","lockfile","node_major","checks","integration","delivery"},"manifest schema mismatch")
           require(m["version"]==1 and m["stack"]=="node-npm" and m["lockfile"]=="package-lock.json","unsupported profile")
-          require(type(m["node_major"]) is int and m["node_major"] in (20,22,24),"unsupported Node major")
+          require(type(m["node_major"]) is int and m["node_major"] in (20,22,24,26),"unsupported Node major")
           require(m["delivery"]=={"profile":"none"},"delivery not supported by pilot")
           load("package-lock.json")
           pkg=load("package.json")
