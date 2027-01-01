@@ -65,9 +65,30 @@ def main():
         h=c.digest(json.dumps(candidate,sort_keys=True,separators=(",",":")))
         c.complete(ledger,key,"proposed",h)
         c.validate_patch(pr,rec,candidate)
+        rec["candidate"]=candidate # bounded pilot content; durable for later publisher
         c.save_ledger(api,n,ledger,comment)
         output(result="validated-proposal",digest=h,candidate=b64(source))
         print("Validated proposal; publication requires dedicated App token.")
+    elif mode=="publish":
+        key=os.environ["KEY"]
+        rec=next((x for x in ledger["attempts"] if x["key"]==key),None)
+        c.require(rec is not None and rec["status"]=="proposed","no validated proposal")
+        token=os.environ.get("APP_TOKEN","")
+        c.require(bool(token) and token!=os.environ["GH_TOKEN"],"dedicated App token required")
+        app=c.GitHub(token)
+        installed=app.call("GET","/installation/repositories?per_page=100")
+        c.require(installed.get("total_count")==1 and installed["repositories"][0]["full_name"]==c.PILOT_REPO,
+                  "pilot App must be scoped to ci-poc only")
+        candidate=rec.get("candidate")
+        if candidate is None: # Earlier pilot record contains digest only; provided fixture bytes must match it.
+            candidate={"files":{"sum.mjs":base64.b64decode(os.environ["CANDIDATE"],validate=True).decode()},
+                       "preflight":"failed","posttest":"passed"}
+        oid=c.publish(app,pr,rec,candidate)
+        rec["status"]="published"
+        rec["published_sha"]=oid
+        c.save_ledger(api,n,ledger,comment)
+        output(result="published",head=oid)
+        print("PUBLISHED_SHA",oid)
     else: raise ValueError("unknown mode")
 
 if __name__=="__main__":
