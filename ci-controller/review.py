@@ -19,9 +19,20 @@ def merge_policy(pr, run, jobs, paths, ledger, *, confirmed_bug=False, main_heal
     by={j["name"]:j for j in jobs}
     if len(by)!=len(jobs) or any(by.get(n,{}).get("conclusion")!="success" for n in ("ci / plan","ci / heavy","ci / ci-ok")):
         return "missing-or-failed-required-job"
-    if by.get("ci / integration",{}).get("conclusion") not in ("success","skipped"):
+    if by.get("ci / integration",{}).get("conclusion") != "success":
         return "integration-not-verified"
     return "eligible"
+
+def base_healthy(api,pr,run_id):
+    root=f"/repos/{c.PILOT_REPO}"
+    run=api.call("GET",f"{root}/actions/runs/{run_id}")
+    if (run.get("head_sha")!=pr["base"]["sha"] or run.get("event")!="push" or
+        run.get("status")!="completed" or run.get("conclusion")!="success" or
+        run.get("path","").split("@",1)[0]!=c.PILOT_WORKFLOW):
+        return False
+    jobs=api.pages(f"{root}/actions/runs/{run_id}/jobs","jobs")
+    names={j["name"]:j for j in jobs}
+    return len(names)==len(jobs) and all(names.get(n,{}).get("conclusion")=="success" for n in ("ci / plan","ci / heavy","ci / integration","ci / ci-ok"))
 
 def router_review(diff):
     key=os.environ["ROUTER_API_KEY"]
@@ -52,8 +63,14 @@ def main():
     api=c.GitHub(os.environ["GH_TOKEN"])
     n=int(os.environ["PR_NUMBER"]); run_id=int(os.environ["RUN_ID"])
     pr,run,jobs,paths,ledger,_=c.inspect(api,n,run_id)
-    # No automatic merge in this proof: main health and a separate check publisher are not wired.
-    print("MERGE_POLICY",merge_policy(pr,run,jobs,paths,ledger))
+    base_run=os.environ.get("BASE_RUN")
+    healthy=base_healthy(api,pr,int(base_run)) if base_run else False
+    policy=merge_policy(pr,run,jobs,paths,ledger,main_healthy=healthy)
+    print("MERGE_POLICY",policy)
+    if os.environ.get("MODE")=="merge-check":
+        c.require(policy==os.environ["EXPECTED"],"unexpected merge disposition")
+        return
+    # Merge remains disabled; check publication is owned by dedicated App.
     if c.decide(pr,run,jobs,paths,ledger)!={"action":"ignore","reason":"green"}:
         print("REVIEW_SKIPPED"); return
     fs=api.pages(f"/repos/{c.PILOT_REPO}/pulls/{n}/files")
