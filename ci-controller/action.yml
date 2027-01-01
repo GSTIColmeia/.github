@@ -16,6 +16,61 @@ inputs:
   expected:
     description: Expected decision reason
     required: false
+  head:
+    description: Pilot head
+    required: false
+  base:
+    description: Pilot base
+    required: false
+  signature:
+    description: Pilot signature
+    required: false
+  reproduced:
+    description: Pilot reproduced
+    required: false
+  key:
+    description: Pilot key
+    required: false
+  agent_outcome:
+    description: Pilot agent_outcome
+    required: false
+  candidate:
+    description: Pilot candidate
+    required: false
+outputs:
+  eligible:
+    description: Pilot eligible
+    value: ${{ steps.pipeline.outputs.eligible }}
+  head:
+    description: Pilot head
+    value: ${{ steps.pipeline.outputs.head }}
+  base:
+    description: Pilot base
+    value: ${{ steps.pipeline.outputs.base }}
+  source:
+    description: Pilot source
+    value: ${{ steps.pipeline.outputs.source }}
+  test:
+    description: Pilot test
+    value: ${{ steps.pipeline.outputs.test }}
+  signature:
+    description: Pilot signature
+    value: ${{ steps.pipeline.outputs.signature }}
+  alias:
+    description: Pilot alias
+    value: ${{ steps.pipeline.outputs.alias }}
+  key:
+    description: Pilot key
+    value: ${{ steps.pipeline.outputs.key }}
+  result:
+    description: Pilot result
+    value: ${{ steps.pipeline.outputs.result }}
+  digest:
+    description: Pilot digest
+    value: ${{ steps.pipeline.outputs.digest }}
+  candidate:
+    description: Pilot candidate
+    value: ${{ steps.pipeline.outputs.candidate }}
 runs:
   using: composite
   steps:
@@ -36,3 +91,19 @@ runs:
         if [ -n "$EXPECTED" ]; then
           python3 -c 'import json,sys; assert json.loads(sys.argv[1])["reason"] == sys.argv[2], sys.argv[1]' "$decision" "$EXPECTED"
         fi
+    - id: pipeline
+      if: inputs.mode == 'live-inspect' || inputs.mode == 'reserve' || inputs.mode == 'finish'
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode == 'live-inspect' && 'inspect' || inputs.mode }}
+        GH_TOKEN: ${{ inputs.token }}
+        PR_NUMBER: ${{ inputs.pr }}
+        RUN_ID: ${{ inputs.run }}
+        HEAD: ${{ inputs.head }}
+        BASE: ${{ inputs.base }}
+        SIGNATURE: ${{ inputs.signature }}
+        REPRODUCED: ${{ inputs.reproduced }}
+        KEY: ${{ inputs.key }}
+        AGENT_OUTCOME: ${{ inputs.agent_outcome }}
+        CANDIDATE: ${{ inputs.candidate }}
+      run: python3 "$GITHUB_ACTION_PATH/pipeline.py"
