@@ -162,7 +162,14 @@ class GitHub:
             with urllib.request.urlopen(request, timeout=20) as response:
                 return json.load(response)
         except urllib.error.HTTPError as exc:
-            raise RuntimeError(f"GitHub HTTP {exc.code}") from None
+            detail = ""
+            try:
+                message = json.loads(exc.read()).get("message", "")
+                if message in ("Resource not accessible by integration", "Resource not accessible by personal access token", "Must have admin rights to Repository.", "Not Found", "API rate limit exceeded"):
+                    detail = ": " + message
+            except (ValueError, AttributeError):
+                pass
+            raise RuntimeError(f"GitHub HTTP {exc.code}{detail}") from None
 
     def pages(self, path, key=None):
         data = []
