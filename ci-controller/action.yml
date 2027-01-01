@@ -1,0 +1,38 @@
+name: Colmeia controller pilot
+description: Read-only policy inspection and offline policy tests
+inputs:
+  mode:
+    description: test or inspect
+    required: true
+  pr:
+    description: Pull request number
+    required: false
+  run:
+    description: CI workflow run ID
+    required: false
+  token:
+    description: Read-only GitHub token
+    required: false
+  expected:
+    description: Expected decision reason
+    required: false
+runs:
+  using: composite
+  steps:
+    - if: inputs.mode == 'test'
+      shell: bash
+      run: python3 -m unittest discover -s "$GITHUB_ACTION_PATH" -p 'test_*.py' -v
+    - if: inputs.mode == 'inspect'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        PR_NUMBER: ${{ inputs.pr }}
+        RUN_ID: ${{ inputs.run }}
+        EXPECTED: ${{ inputs.expected }}
+      run: |
+        set -euo pipefail
+        decision="$(python3 "$GITHUB_ACTION_PATH/controller.py" --pr "$PR_NUMBER" --run "$RUN_ID")"
+        printf '%s\n' "$decision"
+        if [ -n "$EXPECTED" ]; then
+          python3 -c 'import json,sys; assert json.loads(sys.argv[1])["reason"] == sys.argv[2], sys.argv[1]' "$decision" "$EXPECTED"
+        fi
