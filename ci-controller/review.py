@@ -59,19 +59,26 @@ def main():
     fs=api.pages(f"/repos/{c.PILOT_REPO}/pulls/{n}/files")
     if not fs or not all(f.get("patch") and f["filename"] in c.PILOT_FILES for f in fs):
         print("REVIEW_SKIPPED_SCOPE"); return
-    result=router_review("\n".join(f["patch"] for f in fs))
-    current=api.call("GET",f"/repos/{c.PILOT_REPO}/pulls/{n}")
-    if current["head"]["sha"]!=pr["head"]["sha"] or current["state"]!="open":
-        print("REVIEW_OBSOLETE"); return
-    # Review is informative only. Findings need independent reproduction.
+    # Reserve the comment before inference; if writing is unavailable, do not call the model.
     marker="<!-- colmeia-ci-review-v1 -->"
-    body=marker+"\n"+json.dumps({"head":pr["head"]["sha"],"alias":"AI-CI-Review",**result},ensure_ascii=False)
     root=f"/repos/{c.PILOT_REPO}"
     existing=[x for x in api.pages(f"{root}/issues/{n}/comments") if x.get("user",{}).get("login")=="github-actions[bot]" and x.get("body","").startswith(marker)]
     c.require(len(existing)<=1,"duplicate review state")
-    if existing: api.call("PATCH",f"{root}/issues/comments/{existing[0]['id']}",{"body":body})
-    else: api.call("POST",f"{root}/issues/{n}/comments",{"body":body})
-    print("REVIEW_RESULT",result["status"],"findings",len(result.get("findings",[])))
+    if existing:
+        previous=json.loads(existing[0]["body"][len(marker):])
+        if previous.get("head")==pr["head"]["sha"]:
+            print("REVIEW_ALREADY_RECORDED"); return
+    meta={"head":pr["head"]["sha"],"alias":"AI-CI-Review"}
+    pending=marker+"\n"+json.dumps({**meta,"status":"pending"})
+    if existing: comment=api.call("PATCH",f"{root}/issues/comments/{existing[0]['id']}",{"body":pending})
+    else: comment=api.call("POST",f"{root}/issues/{n}/comments",{"body":pending})
+    result=router_review("\n".join(f["patch"] for f in fs))
+    print("REVIEW_RESULT",result["status"],"findings",len(result.get("findings",[])),result.get("reason",""))
+    current=api.call("GET",f"/repos/{c.PILOT_REPO}/pulls/{n}")
+    if current["head"]["sha"]!=pr["head"]["sha"] or current["state"]!="open":
+        print("REVIEW_OBSOLETE"); return
+    body=marker+"\n"+json.dumps({**meta,**result},ensure_ascii=False)
+    api.call("PATCH",f"{root}/issues/comments/{comment['id']}",{"body":body})
 
 if __name__=="__main__":
     main()
