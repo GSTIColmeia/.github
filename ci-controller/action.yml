@@ -37,6 +37,9 @@ inputs:
   candidate:
     description: Pilot candidate
     required: false
+  router_key:
+    description: Pilot 9Router key
+    required: false
 outputs:
   eligible:
     description: Pilot eligible
@@ -107,3 +110,11 @@ runs:
         AGENT_OUTCOME: ${{ inputs.agent_outcome }}
         CANDIDATE: ${{ inputs.candidate }}
       run: python3 "$GITHUB_ACTION_PATH/pipeline.py"
+    - if: inputs.mode == 'review'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        ROUTER_API_KEY: ${{ inputs.router_key }}
+        PR_NUMBER: ${{ inputs.pr }}
+        RUN_ID: ${{ inputs.run }}
+      run: python3 "$GITHUB_ACTION_PATH/review.py"
