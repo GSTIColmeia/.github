@@ -43,6 +43,9 @@ inputs:
   base_run:
     description: Verified base CI run ID
     required: false
+  app_token:
+    description: Dedicated pilot App installation token
+    required: false
 outputs:
   eligible:
     description: Pilot eligible
@@ -98,7 +101,7 @@ runs:
           python3 -c 'import json,sys; assert json.loads(sys.argv[1])["reason"] == sys.argv[2], sys.argv[1]' "$decision" "$EXPECTED"
         fi
     - id: pipeline
-      if: inputs.mode == 'live-inspect' || inputs.mode == 'reserve' || inputs.mode == 'finish'
+      if: inputs.mode == 'live-inspect' || inputs.mode == 'reserve' || inputs.mode == 'finish' || inputs.mode == 'publish'
       shell: bash
       env:
         MODE: ${{ inputs.mode == 'live-inspect' && 'inspect' || inputs.mode }}
@@ -112,6 +115,7 @@ runs:
         KEY: ${{ inputs.key }}
         AGENT_OUTCOME: ${{ inputs.agent_outcome }}
         CANDIDATE: ${{ inputs.candidate }}
+        APP_TOKEN: ${{ inputs.app_token }}
       run: python3 "$GITHUB_ACTION_PATH/pipeline.py"
     - if: inputs.mode == 'review' || inputs.mode == 'merge-check'
       shell: bash
