@@ -133,3 +133,11 @@ runs:
       env:
         GH_TOKEN: ${{ inputs.token }}
       run: python3 "$GITHUB_ACTION_PATH/reconcile_scan.py"
+    - if: inputs.mode == 'merge-pilot'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        APP_TOKEN: ${{ inputs.app_token }}
+        PR_NUMBER: ${{ inputs.pr }}
+        RUN_ID: ${{ inputs.run }}
+      run: python3 "$GITHUB_ACTION_PATH/merge_pilot.py"
