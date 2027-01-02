@@ -11,6 +11,16 @@ def choose_base_run(api,base):
             return run["id"]
     return None
 
+def clean_review(comments,head):
+    marker="<!-- colmeia-ci-review-v1 -->"
+    matches=[x for x in comments if x.get("user",{}).get("login")=="github-actions[bot]"
+             and x.get("user",{}).get("type")=="Bot" and x.get("body","").startswith(marker+"\n")]
+    if len(matches)!=1: return False
+    try:
+        review=json.loads(matches[0]["body"][len(marker):])
+        return review.get("head")==head and review.get("status")=="reviewed" and review.get("findings")==[]
+    except (ValueError,TypeError,AttributeError): return False
+
 def main():
     c.require(os.environ.get("GITHUB_REPOSITORY")==c.PILOT_REPO,"outside pilot")
     n=int(os.environ["PR_NUMBER"]); run_id=int(os.environ["RUN_ID"])
@@ -26,12 +36,7 @@ def main():
     c.require(current["state"]=="open" and current["head"]["sha"]==pr["head"]["sha"]
               and current["base"]["sha"]==pr["base"]["sha"] and current.get("mergeable") is True,"PR or base changed")
     comments=api.pages(f"/repos/{c.PILOT_REPO}/issues/{n}/comments")
-    matches=[x for x in comments if x.get("user",{}).get("login")=="github-actions[bot]"
-             and x.get("body","").startswith("<!-- colmeia-ci-review-v1 -->\n")]
-    c.require(len(matches)==1,"review missing or ambiguous")
-    review=json.loads(matches[0]["body"][len("<!-- colmeia-ci-review-v1 -->"):])
-    c.require(review.get("head")==current["head"]["sha"] and review.get("status")=="reviewed"
-              and review.get("findings")==[],"review incomplete or findings present")
+    c.require(clean_review(comments,current["head"]["sha"]),"review missing, incomplete, or findings present")
     token=os.environ.get("APP_TOKEN","")
     c.require(token and token!=os.environ["GH_TOKEN"],"separate app token required")
     app=c.GitHub(token)
