@@ -1,5 +1,5 @@
 """Automerge exclusively on disposable ci-poc fixture branches."""
-import os
+import os, json
 import controller as c
 from review import merge_policy, base_healthy
 
@@ -25,6 +25,13 @@ def main():
     current=api.call("GET",f"/repos/{c.PILOT_REPO}/pulls/{n}")
     c.require(current["state"]=="open" and current["head"]["sha"]==pr["head"]["sha"]
               and current["base"]["sha"]==pr["base"]["sha"] and current.get("mergeable") is True,"PR or base changed")
+    comments=api.pages(f"/repos/{c.PILOT_REPO}/issues/{n}/comments")
+    matches=[x for x in comments if x.get("user",{}).get("login")=="github-actions[bot]"
+             and x.get("body","").startswith("<!-- colmeia-ci-review-v1 -->\\n")]
+    c.require(len(matches)==1,"review missing or ambiguous")
+    review=json.loads(matches[0]["body"][len("<!-- colmeia-ci-review-v1 -->"):])
+    c.require(review.get("head")==current["head"]["sha"] and review.get("status")=="reviewed"
+              and review.get("findings")==[],"review incomplete or findings present")
     token=os.environ.get("APP_TOKEN","")
     c.require(token and token!=os.environ["GH_TOKEN"],"separate app token required")
     app=c.GitHub(token)
