@@ -27,7 +27,7 @@ def main():
               and current["base"]["sha"]==pr["base"]["sha"] and current.get("mergeable") is True,"PR or base changed")
     comments=api.pages(f"/repos/{c.PILOT_REPO}/issues/{n}/comments")
     matches=[x for x in comments if x.get("user",{}).get("login")=="github-actions[bot]"
-             and x.get("body","").startswith("<!-- colmeia-ci-review-v1 -->\\n")]
+             and x.get("body","").startswith("<!-- colmeia-ci-review-v1 -->\n")]
     c.require(len(matches)==1,"review missing or ambiguous")
     review=json.loads(matches[0]["body"][len("<!-- colmeia-ci-review-v1 -->"):])
     c.require(review.get("head")==current["head"]["sha"] and review.get("status")=="reviewed"
