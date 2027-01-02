@@ -1,8 +1,10 @@
 name: CI (Reusable - Colmeia)
 
-# Workflow central de CI da org GSTIColmeia. Roda só nos runners próprios:
-#   ci-fast: escopo, tipos, lint, Vitest, build, Deno e o ci-ok
-#   ci-db:   banco (pgTAP), e2e e prova de concorrência (precisam de Docker)
+# Workflow central de CI da org GSTIColmeia. Roda nos runners próprios:
+#   ci-plan: classificação de escopo e gate ci-ok (tarefas leves)
+#   ci-fast: tipos, lint, Vitest, build e Deno
+#   ci-light: revisão por IA
+#   ci-db: banco (pgTAP), E2E e prova de concorrência (precisam de Docker)
 # O check obrigatório de merge é o job `ci-ok` (aparece como "ci / ci-ok" no repositório que chama).
 
 on:
@@ -84,7 +86,7 @@ jobs:
   scope:
     name: "Classificar mudanças"
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    runs-on: [self-hosted, ci-fast]
+    runs-on: [self-hosted, ci-plan]
     timeout-minutes: 10
     outputs:
       docs_only: ${{ steps.scope.outputs.docs_only }}
@@ -408,7 +410,7 @@ jobs:
     name: "ci-ok"
     needs: [scope, docs, fast, deno, db, e2e, concurrency]
     if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
-    runs-on: [self-hosted, ci-fast]
+    runs-on: [self-hosted, ci-plan]
     timeout-minutes: 8
     permissions:
       contents: read
