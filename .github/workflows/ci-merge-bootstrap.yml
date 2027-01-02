@@ -1,0 +1,32 @@
+name: Validate CI automatic correction bootstrap
+on:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  ci-ok:
+    runs-on: [self-hosted, ci-plan]
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate exact pilot observer and scope
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = GSTIColmeia/ci-poc
+          [[ "$BASE" =~ ^[0-9a-f]{40}$ && "$HEAD" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git hash-object .github/workflows/pilot-auto-correction.yml)" = d7bb59e2727f2bf48b9e981043cb56ba7a070595
+          git diff --name-only "$BASE" "$HEAD" | sort > "$RUNNER_TEMP/observer-paths-$GITHUB_RUN_ID"
+          printf '%s\n' .github/workflows/pilot-ci-bootstrap.yml .github/workflows/pilot-auto-correction.yml | sort | diff -u - "$RUNNER_TEMP/observer-paths-$GITHUB_RUN_ID"
+          rm -f "$RUNNER_TEMP/observer-paths-$GITHUB_RUN_ID"
+      - name: Run controller policy tests
+        uses: GSTIColmeia/.github/ci-controller@bc42758af990c92116ecb2e00a6ee2ff82e7f584
+        with:
+          mode: test
