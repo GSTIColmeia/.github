@@ -46,6 +46,7 @@ def main():
         signature=c.digest(src+test)
         c.require(os.environ["SIGNATURE"]==signature and os.environ["REPRODUCED"]=="true","missing reproduction")
         record=c.reserve(decision,ledger,signature,"deterministic-failure")
+        record["orchestrator_run_id"]=int(os.environ["GITHUB_RUN_ID"])
         c.save_ledger(api,n,ledger,comment)
         output(alias=record["alias"],key=record["key"])
     elif mode=="finish":
