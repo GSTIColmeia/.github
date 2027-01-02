@@ -128,3 +128,8 @@ runs:
         PR_NUMBER: ${{ inputs.pr }}
         RUN_ID: ${{ inputs.run }}
       run: python3 "$GITHUB_ACTION_PATH/review.py"
+    - if: inputs.mode == 'reconcile-scan'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+      run: python3 "$GITHUB_ACTION_PATH/reconcile_scan.py"
